@@ -99,7 +99,7 @@ restarting the service.
 
 1. Confirm the GPT-SoVITS directory is correct
 2. Click **Start service** and wait for the model to load — the progress bar shows which
-   item is loading, usually a matter of seconds
+   item is loading, usually around twenty seconds
 3. Pick the GPT and SoVITS weights from the two dropdowns, click **Apply model**
 4. The reference clip is matched automatically to a training sample belonging to that
    model. Hit **Preview** to listen; swap it if it sounds wrong

@@ -43,7 +43,7 @@ except Exception:  # pragma: no cover
     winsound = None
 
 APP_TITLE = "VocalithLoader"
-APP_VERSION = "1.0.4"
+APP_VERSION = "1.0.5"
 
 # 服务端每**开始**处理一句就打这行，用来锚定跑到第几句（不是做完才打，
 # 当「已完成」用会把进度顶到满格然后整句不动，见 engine.watch_progress）
