@@ -109,6 +109,9 @@ class Api:
     def synth(self):
         return self.engine.synth()
 
+    def cancel_synth(self):
+        return self.engine.cancel_synth()
+
     def get_presets(self):
         return self.engine.get_presets()
 

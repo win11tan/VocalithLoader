@@ -494,9 +494,24 @@ def write_device(gsv_dir, device):
         if not os.path.isfile(path + ".bak"):
             with open(path + ".bak", "w", encoding="utf-8") as f:
                 f.write(text)
-        with open(path, "w", encoding="utf-8") as f:
+        # 和 engine.save_config 一样：先写临时文件再换上去。这个文件里还带着
+        # v1: 段（用户自己加的配置），被截断一次就跟着没了，而 .bak 只在
+        # 第一次写的时候留了一份最早的，救不回来中间的内容。
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
             f.write(new_head + tail)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+        os.replace(tmp, path)
     except Exception as e:
+        try:
+            if os.path.isfile(path + ".tmp"):
+                os.remove(path + ".tmp")
+        except OSError:
+            pass
         return False, "写入失败: %s" % e
     return True, ""
 
@@ -811,6 +826,9 @@ _MSG_RULES = [
      r"\1 characters, about \3 on the \2"),
     (r"^已生成 (.+?)（(.+?)s / 耗时 (.+?)s）$", r"Wrote \1 (\2 s of audio in \3 s)"),
     (r"^合成失败: (.+)$", r"Synthesis failed: \1"),
+    (r"^这次合成已停止，结果不保存$", r"This run was stopped, the result was discarded"),
+    (r"^已停止等待这次合成，结果不会保存$",
+     r"Stopped waiting; the result will not be saved"),
     (r"^已完成 0/(\d+) 句$", r"0 of \1 lines done"),
     (r"^正在合成 (\d+) 句…（估算）$", r"Synthesising \1 lines (estimated)"),
     (r"^正在合成 (\d+) 句…估算 (\d+)%（已等待 (.+?) 秒，外部服务看不到细节）$",
@@ -828,6 +846,10 @@ _MSG_RULES = [
     (r"^GPT-SoVITS 目录：(.+)$", r"GPT-SoVITS folder: \1"),
     (r"^已替换 (.+?)\.mp3$", r"Replaced \1.mp3"),
     (r"^替换 (.+?) 失败: (.+)$", r"Could not replace \1: \2"),
+    (r"^批量完成 (\d+)/(\d+)，失败 (\d+) 条：(.+)；原件备份在 _bak_original$",
+     r"Batch finished \1 of \2, \3 failed: \4, originals backed up in _bak_original"),
+    (r"^批量替换已停止：完成 (\d+)/(\d+)，还有 (\d+) 条没处理；原件备份在 _bak_original$",
+     r"Batch stopped at \1 of \2, \3 lines untouched, originals backed up in _bak_original"),
     (r"^批量完成 (\d+)/(\d+)，原件备份在 _bak_original$",
      r"Batch finished \1 of \2, originals backed up in _bak_original"),
     (r"^参考音频没了，从训练原始音频切了一段：(.+)$",
@@ -838,9 +860,20 @@ _MSG_RULES = [
     (r"^服务就绪（已有实例）$", r"Service ready (existing instance)"),
     (r"^服务就绪（外部实例）$", r"Service ready (external instance)"),
     (r"^服务就绪$", r"Service ready"),
+    (r"^服务未启动（端口仍被占用）$", r"Service not started (the port is still in use)"),
     (r"^服务未启动$", r"Service not started"),
     (r"^服务已退出$", r"Service exited"),
     (r"^服务已停止$", r"Service stopped"),
+    (r"^进程结束了，但端口 (.+?) 还被占着（pid (.+?)）；下次启动可能会接管那个实例$",
+     r"The process is gone but port \1 is still in use (pid \2); "
+     r"the next start may take over that instance"),
+    (r"^结束进程 (\d+) 失败（返回码 (\d+)）：(.+)$",
+     r"Could not kill process \1 (exit code \2): \3"),
+    (r"^结束进程 (\d+) 出错：(.+)$", r"Could not kill process \1: \2"),
+    (r"^结束服务进程 (\d+) 失败：(.+)，改用 taskkill$",
+     r"Could not stop process \1: \2; trying taskkill instead"),
+    (r"^关闭时结束进程 (\d+) 失败：(.+)$",
+     r"Could not kill process \1 while closing: \2"),
     (r"^加载中…$", r"Loading"),
     (r"^加载超时$", r"Loading timed out"),
     (r"^正在停止…$", r"Stopping"),

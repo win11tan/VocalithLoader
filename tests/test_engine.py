@@ -103,14 +103,55 @@ class DirWritableTest(EngineTestBase):
         self.assertTrue(e._dir_writable(os.path.join(self._tmp.name, "somewhere")))
 
     def test_unwritable_or_broken_path(self):
+        # 以前这里写的是 Z:\definitely\not\available：Windows 上确实不可写，
+        # 但 Linux 会把整串当成一个合法文件名，在当前目录里建出来，测试就红了。
+        # 拿一个普通文件当目录用，哪个平台都建不出来。
         e = self.make()
-        self.assertFalse(e._dir_writable(r"Z:\definitely\not\available"))
+        blocker = os.path.join(self._tmp.name, "blocker")
+        with open(blocker, "w", encoding="utf-8") as f:
+            f.write("x")
+        self.assertFalse(e._dir_writable(os.path.join(blocker, "sub")))
 
     def test_does_not_leave_probe_file(self):
         e = self.make()
         target = os.path.join(self._tmp.name, "probe")
         self.assertTrue(e._dir_writable(target))
         self.assertEqual(os.listdir(target), [])
+
+
+class AtomicSaveTest(EngineTestBase):
+    def test_save_writes_full_file(self):
+        e = self.make()
+        e.cfg["port"] = 9876
+        e.save_config()
+        with open(engine_mod.CONFIG_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+        self.assertEqual(data["port"], 9876)
+
+    def test_failed_save_keeps_previous_file_intact(self):
+        # 旧写法是先用 "w" 把原文件截断再往里 dump，中途一抛异常就只剩半截
+        # JSON，下次启动读不出来，设置全部退回默认。改成先写 .tmp 再 replace
+        # 之后，失败时原文件必须还是上一次完整的那份。
+        e = self.make()
+        e.cfg["port"] = 4321
+        e.save_config()
+        with open(engine_mod.CONFIG_PATH, encoding="utf-8") as f:
+            good = f.read()
+
+        e.cfg["not_serialisable"] = {1, 2, 3}   # set 没法 json 序列化
+        e.save_config()
+
+        with open(engine_mod.CONFIG_PATH, encoding="utf-8") as f:
+            after = f.read()
+        self.assertEqual(after, good, "保存失败不该动到原来的文件")
+        self.assertEqual(json.loads(after)["port"], 4321)
+        self.assertFalse(os.path.isfile(engine_mod.CONFIG_PATH + ".tmp"),
+                         "失败后不该把临时文件留下")
+
+    def test_no_tmp_file_left_after_success(self):
+        e = self.make()
+        e.save_config()
+        self.assertFalse(os.path.isfile(engine_mod.CONFIG_PATH + ".tmp"))
 
 
 class SelfCheckTest(EngineTestBase):
@@ -179,6 +220,35 @@ class SelfCheckTest(EngineTestBase):
         rows = {it[0]: it for it in e.self_check()}
         self.assertTrue(rows["GPT 权重"][1])
         self.assertTrue(rows["SoVITS 权重"][1])
+
+
+class CancelTest(EngineTestBase):
+    def test_refused_when_nothing_is_running(self):
+        e = self.make()
+        e.busy = False
+        r = e.cancel_synth()
+        self.assertFalse(r["ok"], "没在合成的时候点停止，应该什么都不做")
+
+    def test_stop_clears_busy_and_bumps_generation(self):
+        e = self.make()
+        e.busy = True
+        before = e._synth_gen
+        r = e.cancel_synth()
+        self.assertTrue(r["ok"])
+        self.assertFalse(e.busy, "停止后界面要立刻恢复可用，不能等请求回来")
+        self.assertEqual(e._synth_gen, before + 1,
+                         "代数要变，否则还在跑的那次回来会当成自己没被停过")
+
+    def test_stale_worker_sees_changed_generation(self):
+        # 合成开始时记下 my_gen；用户点停止后代数变了。那个迟到的请求回来时
+        # 一比对就知道自己作废了，不会把结果写盘，也不会去动 busy。
+        e = self.make()
+        e._synth_gen += 1
+        my_gen = e._synth_gen
+        e.busy = True
+        e.cancel_synth()
+        self.assertNotEqual(e._synth_gen, my_gen)
+        self.assertFalse(e.busy)
 
 
 if __name__ == "__main__":

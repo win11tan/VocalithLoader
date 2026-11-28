@@ -169,9 +169,17 @@ Check three things: are the weights the right character's, do the reference audi
 reference text match, and is the reference clip clean and about five seconds long.
 Get any one of them wrong and the timbre drifts.
 
+**I want to stop a synthesis halfway**
+Click **Stop**. The sentence already sent still finishes inside GPT-SoVITS — that is
+its own loop, and interrupting it would mean killing the service and reloading the
+weights, which takes longer than waiting. But this side stops waiting and discards the
+result, so the window is usable again immediately. Batch replace stops between lines
+and keeps whatever was already written.
+
 **The port is still held after closing**
-The app shuts down any service it started on exit. If the port is still occupied, that
-instance was launched elsewhere — close it from its own window.
+The app shuts down any service it started on exit, and the log says what actually
+happened: it only writes "service stopped" once the port is really free. If it reports
+the port as still in use, it also gives you the pid — end that process in Task Manager.
 
 ## Moving to another machine
 

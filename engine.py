@@ -62,6 +62,10 @@ class Engine:
         self.proc = None
         self.ready = False
         self.busy = False
+        # 每次合成/批量开始时 +1，点「停止」或重新开始时也 +1。正在跑的那次
+        # 回来发现号码变了，就知道自己已经作废——不能再写文件，也不能再去
+        # 改界面状态，否则会把后来正在跑的那次搅乱。
+        self._synth_gen = 0
         self.last_wav = None
         self.load_total = LOAD_STEPS
         self.load_done = 0
@@ -100,11 +104,32 @@ class Engine:
         return cfg
 
     def save_config(self):
+        """先写临时文件再 os.replace，别把原文件截断成半截。
+
+        直接 open(..., "w") 会先清空原文件再往里写，这中间只要出一次问题
+        （磁盘满、编码异常、进程被杀），留下来就是一个空文件或者半截 JSON。
+        下次启动读不出来，退回默认设置，用户的角色和路径全没了。
+        """
+        tmp = CONFIG_PATH + ".tmp"
         try:
-            with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+            d = os.path.dirname(CONFIG_PATH)
+            if d:
+                os.makedirs(d, exist_ok=True)
+            with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(self.cfg, f, ensure_ascii=False, indent=2)
+                f.flush()
+                try:
+                    os.fsync(f.fileno())
+                except OSError:
+                    pass  # 少数文件系统不支持，不影响 replace 的原子性
+            os.replace(tmp, CONFIG_PATH)
         except Exception as e:
             self.log("保存配置失败: %s" % e)
+            try:
+                if os.path.isfile(tmp):
+                    os.remove(tmp)
+            except OSError:
+                pass
 
     def snapshot(self):
         """给前端的完整状态，界面加载时拉一次就够画出所有控件。"""
@@ -210,13 +235,32 @@ class Engine:
         return 0
 
     def kill_tree(self, pid):
+        """结束进程树，返回 True 表示进程已经不在了。
+
+        以前这里 except: pass 一把抓：taskkill 失败、返回码非零、进程根本没死，
+        全都看不出来，日志照样写「服务已停止」。用户下一个动作就是来提
+        「关闭之后端口还被占用」——那条在 README 故障排查里已经写着，说明
+        真有人踩过。这里至少要能说出真话。
+        """
+        if not pid:
+            return True
         try:
-            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
-                           creationflags=subprocess.CREATE_NO_WINDOW,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           timeout=10)
-        except Exception:
-            pass
+            r = subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
+                               creationflags=subprocess.CREATE_NO_WINDOW,
+                               capture_output=True, text=True, errors="ignore",
+                               timeout=10)
+        except Exception as e:
+            self.log("结束进程 %d 出错：%s" % (pid, e))
+            return False
+        if r.returncode == 0:
+            return True
+        if r.returncode == 128:
+            # 「找不到这个进程」，其实说明它已经退了
+            return True
+        msg = (r.stderr or "").strip() or (r.stdout or "").strip()
+        self.log("结束进程 %d 失败（返回码 %d）：%s"
+                 % (pid, r.returncode, msg or "没有输出"))
+        return False
 
     # ── 模型扫描 ────────────────────────────────────────────
     def scan_models(self):
@@ -450,8 +494,8 @@ class Engine:
             try:
                 proc.kill()
                 proc.wait(timeout=3)
-            except Exception:
-                pass
+            except Exception as e:
+                self.log("结束服务进程 %d 失败：%s，改用 taskkill" % (proc.pid, e))
             self.kill_tree(proc.pid)
         for _ in range(40):
             if not self.port_open():
@@ -462,6 +506,15 @@ class Engine:
     def _after_stopped(self):
         self.ready = False
         self.progress(0.0, "")
+        # 端口没关掉就别报「已停止」。用户接着点启动会发现起不来，而「已停止」
+        # 这三个字会让他以为问题不在这儿。
+        if self.port_open():
+            pid = self.find_listener_pid()
+            self.status("服务未启动（端口仍被占用）")
+            self.log("进程结束了，但端口 %s 还被占着（pid %s）；下次启动可能会接管那个实例"
+                     % (self.cfg.get("port"), pid or "未知"))
+            self.emit("state", {"ready": False, "busy": False, "msg": "端口仍被占用"})
+            return
         self.status("服务未启动")
         self.log("服务已停止")
         self.emit("state", {"ready": False, "busy": False, "msg": "已停止"})
@@ -656,6 +709,8 @@ class Engine:
             "seed": int(seed), "media_type": "wav", "streaming_mode": False,
         }
 
+        self._synth_gen += 1
+        my_gen = self._synth_gen
         self.busy = True
         self.status("合成中…", busy=True)
         est = self.estimate_seconds(text)
@@ -690,6 +745,11 @@ class Engine:
             try:
                 self._need_requests()
                 r = requests.post(self.api_base() + "/tts", json=payload, timeout=600)
+                # 点过停止之后，这一句还是会在 GPT-SoVITS 那边算完才回来。
+                # 回来了直接丢掉：不写文件、不进历史。用户已经不想要了。
+                if self._synth_gen != my_gen:
+                    self.log("这次合成已停止，结果不保存")
+                    return
                 if r.status_code != 200:
                     # 服务端把真正的原因写在 body 里（比如"参考音频在3~10秒范围外"），
                     # raise_for_status 只给一句 Bad Request，等于白跑一趟
@@ -726,16 +786,36 @@ class Engine:
                 self.log("合成失败: %s" % e)
                 self.emit("toast", {"text": "合成失败", "kind": "err"})
             finally:
-                self.busy = False
-                self.progress(1.0, "完成")
-                self.status("服务就绪", ok=True)
-                self.emit("state", {"ready": self.ready, "busy": False, "msg": "合成结束"})
-                # 让满格停一下再清空，否则合成成功也看不出到底跑完了没有
-                time.sleep(0.8)
-                self.progress(0.0, "")
+                # 号码变了说明这次已经被停止、或者被新的一次顶替了。这时候
+                # 再改 busy 和进度，会把界面上正在跑的那一次搅乱。
+                if self._synth_gen == my_gen:
+                    self.busy = False
+                    self.progress(1.0, "完成")
+                    self.status("服务就绪", ok=True)
+                    self.emit("state", {"ready": self.ready, "busy": False, "msg": "合成结束"})
+                    # 让满格停一下再清空，否则合成成功也看不出到底跑完了没有
+                    time.sleep(0.8)
+                    self.progress(0.0, "")
 
         threading.Thread(target=work, daemon=True).start()
         return {"ok": True, "msg": "开始合成"}
+
+    def cancel_synth(self):
+        """停止等待当前这次合成，结果丢掉。
+
+        请求已经发给 GPT-SoVITS 了，服务端还会把这一句算完——真要连它一起停，
+        就得杀掉推理进程，那样模型要重新加载一遍，比等它算完还慢。所以这里
+        做的是「不等了、也不要了」：界面立刻恢复可用，算出来的结果不写盘。
+        """
+        if not self.busy:
+            return {"ok": False, "msg": "现在没有在合成"}
+        self._synth_gen += 1
+        self.busy = False
+        self.progress(0.0, "已停止")
+        self.status("服务就绪", ok=True)
+        self.log("已停止等待这次合成，结果不会保存")
+        self.emit("state", {"ready": self.ready, "busy": False, "msg": "合成已停止"})
+        return {"ok": True}
 
     def watch_progress(self):
         """两处日志拼出真实进度：out 数句子，err 数句内 token。"""
@@ -1024,13 +1104,25 @@ class Engine:
         if not os.path.isfile(ff):
             return {"ok": False, "msg": "缺 ffmpeg.exe，导 mp3 用"}
 
+        self._synth_gen += 1
+        my_gen = self._synth_gen
+        self.busy = True
+        self.emit("state", {"ready": self.ready, "busy": True, "msg": "批量替换中"})
+
         def work():
             import shutil
             bak = os.path.join(assets, "_bak_original")
             os.makedirs(bak, exist_ok=True)
             done = 0
+            failed = []
+            stopped = False
             cfg = self.cfg
             for name, text in rows:
+                # 停在两条之间：正在算的那条还是会算完，但不会再往下走。
+                # 已经替换好的保留，日志里说清楚停在哪。
+                if self._synth_gen != my_gen:
+                    stopped = True
+                    break
                 try:
                     payload = {
                         "text": text, "text_lang": cfg["text_lang"],
@@ -1059,10 +1151,24 @@ class Engine:
                     done += 1
                     self.log("已替换 %s.mp3" % name)
                 except Exception as e:
+                    # 失败的名字要留下来。只报一句 18/20，用户得自己去数哪两条
+                    # 没成，而目录里还有一半是新的一半是旧的。
+                    failed.append(name)
                     self.log("替换 %s 失败: %s" % (name, e))
-            self.log("批量完成 %d/%d，原件备份在 _bak_original" % (done, len(rows)))
-            self.emit("toast", {"text": "批量完成 %d/%d" % (done, len(rows)),
-                                "kind": "ok" if done == len(rows) else "err"})
+            if stopped:
+                self.log("批量替换已停止：完成 %d/%d，还有 %d 条没处理；原件备份在 _bak_original"
+                         % (done, len(rows), len(rows) - done - len(failed)))
+            elif failed:
+                self.log("批量完成 %d/%d，失败 %d 条：%s；原件备份在 _bak_original"
+                         % (done, len(rows), len(failed), "、".join(failed)))
+            else:
+                self.log("批量完成 %d/%d，原件备份在 _bak_original" % (done, len(rows)))
+            if self._synth_gen == my_gen:
+                self.busy = False
+            self.emit("state", {"ready": self.ready, "busy": False, "msg": "批量结束"})
+            self.emit("toast", {"text": ("批量停止 %d/%d" % (done, len(rows))) if stopped
+                                else ("批量完成 %d/%d" % (done, len(rows))),
+                                "kind": "err" if (stopped or failed) else "ok"})
 
         threading.Thread(target=work, daemon=True).start()
         return {"ok": True, "msg": "开始替换 %d 条" % len(rows)}
@@ -1557,8 +1663,8 @@ class Engine:
                 try:
                     proc.kill()
                     proc.wait(timeout=3)
-                except Exception:
-                    pass
+                except Exception as e:
+                    self.log("关闭时结束进程 %d 失败：%s" % (proc.pid, e))
                 self.kill_tree(proc.pid)
             # 光 terminate 收不干净：uvicorn 有时候赖着不走，端口还听着，
             # 下次开程序又变成「复用外部服务」，进度条就没法用了

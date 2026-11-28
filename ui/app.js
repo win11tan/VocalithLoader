@@ -132,6 +132,9 @@ function syncButtons() {
   $("btnStart").disabled = S.ready || S.busy;
   $("btnStop").disabled = !S.ready && !S.busy;
   $("btnSynth").disabled = !S.ready || S.busy;
+  // 合成或批量替换跑起来之后，「合成」是禁用的。原来这时候整个界面上没有
+  // 任何退出的路——台词打错一个字，也只能看着它跑完，或者去任务管理器杀进程。
+  $("btnStopSynth").style.display = S.busy ? "" : "none";
   $("btnApplyModel").disabled = !S.ready;
   $("btnApplyRef").disabled = !S.ready;
 }
@@ -858,6 +861,11 @@ async function bindUI() {
       return;
     }
     modal(t("合成"), esc(r.msg));
+  };
+
+  $("btnStopSynth").onclick = async () => {
+    const r = await api().cancel_synth();
+    if (!r.ok) modal(t("btn.stopsynth"), esc(r.msg));
   };
 
   $("btnPlay").onclick = () => play(S.lastWav);
