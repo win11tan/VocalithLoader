@@ -57,7 +57,9 @@ html, body {
   overflow: hidden;
 }
 
-.top { display: flex; align-items: center; justify-content: space-between; flex: 0 0 auto; gap: 18px; }
+/* 视口极窄时（用户把窗口拖到最小）按钮掉到第二行，而不是被顶到窗口外面。
+   正常情况下放得下，这条不会触发，观感不变。 */
+.top { display: flex; align-items: center; justify-content: space-between; flex: 0 0 auto; gap: 18px; flex-wrap: wrap; }
 .brand { display: flex; align-items: baseline; gap: 12px; min-width: 0; flex: 0 1 auto; }
 /* 名字比原来长三个字符，字号和字距收一点，否则窄窗口下会和右边那排按钮顶在一起 */
 .logo {
@@ -70,7 +72,7 @@ html, body {
   color: rgba(212, 242, 236, 0.78); font-size: 12.5px; white-space: nowrap;
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.72);
 }
-.top-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.top-actions { display: flex; align-items: center; gap: 8px; flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; margin-left: auto; }
 
 .status { display: flex; align-items: center; gap: 7px; color: var(--dim); font-size: 12.5px; }
 .status .dot {
