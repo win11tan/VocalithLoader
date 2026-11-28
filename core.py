@@ -792,7 +792,9 @@ _MSG_RULES = [
     (r"^复用它读不到加载和合成的进度，条子只能按字数估；想要准确的进度就点「接管并重启」$",
      r"Reusing it hides the loading and synthesis progress, so the bars fall back to "
      r"estimating from character count. Use Take over and restart for accurate progress"),
-    (r"^启动服务 pid=(\d+)，加载模型…$", r"Started the service, pid \1, loading weights"),
+    (r"^启动服务（pid (\d+)），正在初始化运行环境，这一步通常要十几秒$",
+     r"Started the service (pid \1), initialising the runtime. This usually takes "
+     r"ten to twenty seconds"),
     (r"^硬件：(.+?) ｜ (.+)$", r"Hardware: \1 | \2"),
     (r"^接管服务：先结束端口 (\d+) 上的进程 pid=(\d+)$",
      r"Taking over: stopping the process on port \1 first, pid \2"),
@@ -800,8 +802,13 @@ _MSG_RULES = [
      r"Port is free now, restarting with this app's own runtime"),
     (r"^服务退出，见 logs/api_err\.log$", r"Service exited, see logs/api_err.log"),
     (r"^加载超时，见 logs/api_err\.log$", r"Loading timed out, see logs/api_err.log"),
-    (r"^服务就绪：(.+?)（本次加载权重 (\d+) 项）$",
-     r"Service ready at \1, \2 weight files loaded this time"),
+    (r"^模型加载完成，(\d+) 项权重就绪，用时 (.+?) 秒$",
+     r"All weights loaded: \1 files in \2 s"),
+    (r"^正在加载语义模型…$", r"Loading the semantic model"),
+    (r"^正在加载声码器…$", r"Loading the vocoder"),
+    (r"^正在加载文本特征…$", r"Loading the text encoder"),
+    (r"^正在加载语音特征…$", r"Loading the speech encoder"),
+    (r"^正在加载(.+?)…$", r"Loading \1"),
     (r"^正在停止服务 pid=(\d+)…$", r"Stopping the service, pid \1"),
     (r"^端口 (.+?) 上的服务（pid (.+?)）不是本程序启动的，这边停不了它$",
      r"The service on port \1 (pid \2) was not started by this app, so it cannot be "
@@ -810,22 +817,29 @@ _MSG_RULES = [
      r"点「启动服务」选接管$",
      r"To shut it down completely, press Ctrl+C in its own window. To make it "
      r"manageable with progress here, start the service and choose take over"),
-    (r"^GPT → (.+?) \((\d+)\)$", r"GPT applied: \1 (\2)"),
-    (r"^SoVITS → (.+?) \((\d+)\)$", r"SoVITS applied: \1 (\2)"),
+    (r"^GPT 权重已换成 (.+)$", r"GPT weights switched to \1"),
+    (r"^SoVITS 权重已换成 (.+)$", r"SoVITS weights switched to \1"),
+    (r"^GPT 权重没换成功（服务端返回 (\d+)），还沿用原来那个$",
+     r"Could not switch the GPT weights (the service returned \1), still using the old one"),
+    (r"^SoVITS 权重没换成功（服务端返回 (\d+)），还沿用原来那个$",
+     r"Could not switch the SoVITS weights (the service returned \1), still using the old one"),
     (r"^应用模型失败: (.+)$", r"Could not apply the weights: \1"),
     (r"^提醒：参考文本为空，音色可能不准，建议填上与音频一致的文字$",
      r"Heads up: the reference text is empty, so the timbre may be off. "
      r"Fill in the words actually spoken in the clip"),
-    (r"^参考音频已应用 \((\d+)\)$", r"Reference audio applied (\1)"),
+    (r"^参考音频已应用$", r"Reference audio applied"),
+    (r"^参考音频没应用成功（服务端返回 (\d+)）$",
+     r"Could not apply the reference audio (the service returned \1)"),
     (r"^应用参考失败: (.+)$", r"Could not apply the reference audio: \1"),
     (r"^已绑定：(.+)$", r"Bound to \1"),
     (r"^已套用组合：(.+)$", r"Applied the set \1"),
     (r"^参考音频还没选，先拿 (.+?) 顶上（五秒以上、干净人声就行）$",
      r"No reference audio selected yet, using \1 for now. "
      r"Any clean voice clip over five seconds will do"),
-    (r"^这段 (\d+) 字，(.+?)上预计 (.+)$",
+    (r"^这段 (\d+) 字，用(.+?)预计 (.+)$",
      r"\1 characters, about \3 on the \2"),
-    (r"^已生成 (.+?)（(.+?)s / 耗时 (.+?)s）$", r"Wrote \1 (\2 s of audio in \3 s)"),
+    (r"^已生成：(.+?)（音频 (.+?) 秒，用时 (.+?) 秒）$",
+     r"Wrote \1 (\2 s of audio in \3 s)"),
     (r"^合成失败: (.+)$", r"Synthesis failed: \1"),
     (r"^这次合成已停止，结果不保存$", r"This run was stopped, the result was discarded"),
     (r"^已停止等待这次合成，结果不会保存$",
@@ -952,6 +966,34 @@ MODEL_NAME_EN = {
 }
 
 
+def friendly_error(e):
+    """把常见的英文异常翻成一句人话，末尾保留异常类型方便对照日志。
+
+    requests 抛出来的东西动辄一屏幕英文，直接甩进面板用户只会更懵；
+    但完全不写又没法排查，所以人话在前、类型名在括号里。
+    """
+    name = type(e).__name__
+    raw = str(e) or name
+    low = raw.lower()
+    if "out of memory" in low or ("cuda" in low and "memory" in low):
+        return "显存不够了。换一段更短的参考音频，或者把推理设备切成处理器（%s）" % name
+    if "max retries" in low or "newconnectionerror" in low or "connection refused" in low \
+            or "failed to establish" in low:
+        return "连不上 GPT-SoVITS 服务，它可能已经退出了。重新点一次「启动服务」就好（%s）" % name
+    if "timed out" in low or "timeout" in low:
+        return "等太久都没有响应，服务可能卡住了。重新启动一次服务试试（%s）" % name
+    if isinstance(e, PermissionError) or "permission denied" in low:
+        return "没有写入权限。换个目录，或者把拦着这个文件夹的杀毒软件放行（%s）" % name
+    if isinstance(e, FileNotFoundError):
+        return "找不到文件，可能已经被移走或者删掉了（%s）" % name
+    if isinstance(e, json.JSONDecodeError):
+        return "文件内容不是合法的 JSON，可能被手动改坏了（%s）" % name
+    # 已经是我们自己写的中文提示，原样用
+    if any("\u4e00" <= c <= "\u9fff" for c in raw):
+        return raw
+    return "%s（%s）" % (raw, name)
+
+
 def localize(text, lang="zh"):
     """把界面上的中文消息换成英文。
 
@@ -985,6 +1027,14 @@ def fmt_duration(path):
             return w.getnframes() / float(w.getframerate() or 1)
     except Exception:
         return 0.0
+
+
+def ellipsis(text, limit=24):
+    """日志里露文件名用：太长就掐掉尾巴，别让一行占满整个面板。"""
+    text = text or ""
+    if len(text) <= limit:
+        return text
+    return text[:limit - 1] + "…"
 
 
 def safe_filename(text, limit=20):

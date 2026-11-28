@@ -19,8 +19,9 @@ class LocalizeTest(unittest.TestCase):
              "Scanned 3 GPT weights and 3 SoVITS weights"),
             ("自检完成，全部通过", "Self-check passed"),
             ("VocalithLoader 已就绪", "VocalithLoader is ready"),
-            ("启动服务 pid=23492，加载模型…",
-             "Started the service, pid 23492, loading weights"),
+            ("启动服务（pid 23492），正在初始化运行环境，这一步通常要十几秒",
+             "Started the service (pid 23492), initialising the runtime. This usually "
+             "takes ten to twenty seconds"),
             ("服务已停止", "Service stopped"),
             ("配置已导入", "Config imported"),
         ]
@@ -97,7 +98,7 @@ class LocalizeTest(unittest.TestCase):
              "Hardware: GPU NVIDIA RTX 5060 Laptop | CPU Core Ultra 9 275HX"),
             ("硬件：未检测到独立显卡 ｜ 处理器 Core Ultra 9 275HX",
              "Hardware: no discrete GPU detected | CPU Core Ultra 9 275HX"),
-            ("这段 12 字，显卡上预计 16 秒左右",
+            ("这段 12 字，用显卡预计 16 秒左右",
              "12 characters, about 16 seconds on the GPU"),
         ]
         for zh, want in cases:
@@ -112,8 +113,13 @@ class LocalizeTest(unittest.TestCase):
             "服务未启动",
             "正在停止服务 pid=100…",
             "模型已应用",
-            "已生成 a.wav（3.20s / 耗时 5.10s）",
-            "这段 12 字，显卡上预计 4 秒左右",
+            "模型加载完成，4 项权重就绪，用时 24 秒",
+            "正在加载语义模型…",
+            "正在加载声码器…",
+            "正在加载文本特征…",
+            "正在加载语音特征…",
+            "已生成：a.wav（音频 3.2 秒，用时 5.1 秒）",
+            "这段 12 字，用显卡预计 4 秒左右",
         ]
         for zh in lines:
             en = core.localize(zh, "en")

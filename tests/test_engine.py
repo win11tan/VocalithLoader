@@ -328,5 +328,37 @@ class CancelTest(EngineTestBase):
         self.assertFalse(e.busy)
 
 
+class FriendlyErrorTest(unittest.TestCase):
+    """异常写进日志之前要翻成人话。
+
+    requests 的连接失败动辄一屏幕英文，直接甩进面板用户只会更慌；
+    但一点原始线索都不留又没法排查，所以人话在前、异常类型在括号里。
+    """
+
+    def test_connection_failure_becomes_a_sentence(self):
+        e = ConnectionError(
+            "HTTPConnectionPool(host='127.0.0.1', port=9880): Max retries exceeded "
+            "with url: /tts (Caused by NewConnectionError('...Failed to establish "
+            "a new connection: [WinError 10061]'))")
+        out = core.friendly_error(e)
+        self.assertIn("连不上", out)
+        self.assertIn("ConnectionError", out)
+        self.assertNotIn("HTTPConnectionPool", out, "英文机器腔不该露出来")
+
+    def test_permission_error_tells_you_what_to_do(self):
+        out = core.friendly_error(PermissionError(13, "Permission denied"))
+        self.assertIn("权限", out)
+
+    def test_chinese_message_is_kept_as_is(self):
+        # 我们自己写的中文提示已经是给用户看的，不能再套一层壳
+        msg = "服务端拒绝（400）：参考音频在3~10秒范围外"
+        self.assertEqual(core.friendly_error(RuntimeError(msg)), msg)
+
+    def test_unknown_error_keeps_original_text(self):
+        out = core.friendly_error(ValueError("something odd"))
+        self.assertIn("something odd", out)
+        self.assertIn("ValueError", out)
+
+
 if __name__ == "__main__":
     unittest.main()

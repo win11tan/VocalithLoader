@@ -57,7 +57,7 @@ class Engine:
             try:
                 os.makedirs(_d, exist_ok=True)
             except OSError as e:
-                self.log("建目录失败 %s: %s" % (_d, e))
+                self.log("建目录失败 %s: %s" % (_d, core.friendly_error(e)))
 
         self.proc = None
         self.ready = False
@@ -98,7 +98,7 @@ class Engine:
         except Exception as e:
             # 文件在，但读不出来（被改坏、编码不对、没权限）。以前这里静默退回
             # 默认值，用户会发现设置全没了却不知道为什么，所以至少留一句
-            self.log("配置文件读不出来，已退回默认设置：%s" % e)
+            self.log("配置文件读不出来，已退回默认设置：%s" % core.friendly_error(e))
         if not cfg.get("batch_lines"):
             cfg["batch_lines"] = [list(x) for x in core.DEFAULT_BATCH_LINES]
         return cfg
@@ -124,7 +124,7 @@ class Engine:
                     pass  # 少数文件系统不支持，不影响 replace 的原子性
             os.replace(tmp, CONFIG_PATH)
         except Exception as e:
-            self.log("保存配置失败: %s" % e)
+            self.log("保存配置失败: %s" % core.friendly_error(e))
             try:
                 if os.path.isfile(tmp):
                     os.remove(tmp)
@@ -286,7 +286,7 @@ class Engine:
                     elif lowf.endswith(".pth"):
                         sovs.append((f, p))
         except Exception as e:
-            self.log("扫描模型失败: %s" % e)
+            self.log("扫描模型失败: %s" % core.friendly_error(e))
         gpts.sort()
         sovs.sort()
         return gpts, sovs
@@ -350,10 +350,19 @@ class Engine:
                                          creationflags=flags, env=child_env)
         except Exception as e:
             return {"ok": False, "msg": "启动失败：%s" % e}
-        self.log("启动服务 pid=%d，加载模型…" % self.proc.pid)
+        # 打完这行之后要到十几秒后才有第一个 Loading 标记，中间什么都不输出。
+        # 不说清楚那一段在干嘛，面板看着就像点了没反应
+        self.log("启动服务（pid %d），正在初始化运行环境，这一步通常要十几秒" % self.proc.pid)
+        # gpu_name 得等监控线程收到 nvidia-smi 第一帧才填上，启动这一瞬间还是空的。
+        # 早先这里要求「有显卡且名字已知」才报显卡，于是刚点启动的人会看到
+        # 一句「未检测到独立显卡」，紧接着合成时又说「显卡上预计」，自相矛盾。
+        gpu_text = "未检测到独立显卡"
+        if self.gpu_ok:
+            gpu_text = "显卡 " + (self.gpu_name or "已就位")
         self.log("硬件：%s ｜ %s" % (
-            ("显卡 " + self.gpu_name) if (self.gpu_ok and self.gpu_name) else "未检测到独立显卡",
+            gpu_text,
             ("处理器 " + self.cpu_name) if self.cpu_name else "处理器"))
+        self.load_t0 = time.time()
         self.status("加载中…", busy=True)
         try:
             self.load_offset = os.path.getsize(os.path.join(LOG_DIR, "api_out.log"))
@@ -416,6 +425,9 @@ class Engine:
             if name and name not in names_seen:
                 names_seen.append(name)
                 self.load_names = list(names_seen)
+                # 加载这二十几秒里日志面板一行都没有，看着像卡死；
+                # 每认出一项就往面板写一行，让人知道它在往前走
+                self.log("正在加载%s…" % LOAD_NAMES.get(name, name))
             real = min(0.95, steps / float(total))
             if real > shown:
                 shown = real
@@ -450,7 +462,8 @@ class Engine:
                 self.status("服务就绪", ok=True)
                 self.progress(1.0, "模型加载完成")
                 threading.Timer(1.8, lambda: self.progress(0.0, "")).start()
-                self.log("服务就绪：%s（本次加载权重 %d 项）" % (self.api_base(), self.load_total))
+                spent = time.time() - getattr(self, "load_t0", time.time())
+                self.log("模型加载完成，%d 项权重就绪，用时 %.0f 秒" % (self.load_total, spent))
                 self.emit("toast", {"text": "服务就绪", "kind": "ok"})
                 self.emit("state", {"ready": True, "busy": False, "msg": "服务就绪"})
                 return
@@ -537,8 +550,16 @@ class Engine:
                                   params={"weights_path": gpt}, timeout=180)
                 r2 = requests.get(self.api_base() + "/set_sovits_weights",
                                   params={"weights_path": sov}, timeout=180)
-                self.log("GPT → %s (%d)" % (os.path.basename(gpt), r1.status_code))
-                self.log("SoVITS → %s (%d)" % (os.path.basename(sov), r2.status_code))
+                # 状态码只对排查有用，对用户没有意义：成了就说成了，
+                # 没成才需要把服务端回的那个数字摆出来
+                if r1.ok:
+                    self.log("GPT 权重已换成 %s" % os.path.basename(gpt))
+                else:
+                    self.log("GPT 权重没换成功（服务端返回 %d），还沿用原来那个" % r1.status_code)
+                if r2.ok:
+                    self.log("SoVITS 权重已换成 %s" % os.path.basename(sov))
+                else:
+                    self.log("SoVITS 权重没换成功（服务端返回 %d），还沿用原来那个" % r2.status_code)
                 ok = r1.ok and r2.ok
                 self.emit("model_now", {
                     "text": "当前：%s + %s" % (os.path.basename(gpt), os.path.basename(sov)),
@@ -547,7 +568,7 @@ class Engine:
                 self.emit("toast", {"text": "模型已应用" if ok else "模型应用失败",
                                     "kind": "ok" if ok else "err"})
             except Exception as e:
-                self.log("应用模型失败: %s" % e)
+                self.log("应用模型失败: %s" % core.friendly_error(e))
                 self.emit("toast", {"text": "应用模型失败", "kind": "err"})
             finally:
                 self.progress(1.0, "模型已应用" if ok else "模型应用失败")
@@ -570,10 +591,13 @@ class Engine:
             try:
                 r = requests.get(self.api_base() + "/set_refer_audio",
                                  params={"refer_audio_path": ref}, timeout=60)
-                self.log("参考音频已应用 (%d)" % r.status_code)
+                if r.ok:
+                    self.log("参考音频已应用")
+                else:
+                    self.log("参考音频没应用成功（服务端返回 %d）" % r.status_code)
                 self.emit("toast", {"text": "参考音频已应用", "kind": "ok"})
             except Exception as e:
-                self.log("应用参考失败: %s" % e)
+                self.log("应用参考失败: %s" % core.friendly_error(e))
                 self.emit("toast", {"text": "应用参考失败", "kind": "err"})
 
         threading.Thread(target=work, daemon=True).start()
@@ -717,7 +741,7 @@ class Engine:
         self.prog_est = est
         on_gpu = core.read_device(self.cfg.get("gsv_dir") or "") == "cuda"
         # CPU 上这一段要跑好几分钟，先说个大概，不然用户只能干等着猜
-        self.log("这段 %d 字，%s上预计 %s"
+        self.log("这段 %d 字，用%s预计 %s"
                  % (len(text), "显卡" if on_gpu else "处理器",
                     ("%d 秒左右" % est) if est < 90 else ("%d 分 %d 秒左右" % (int(est) // 60, int(est) % 60))))
         # 服务是自己启的才有日志可数；复用外部实例时没有日志，退回来回跑
@@ -780,10 +804,14 @@ class Engine:
                 self.last_wav = path
                 self.history.append(row)
                 self.emit("history", row)
-                self.emit("toast", {"text": "已生成 %s" % os.path.basename(path), "kind": "ok"})
-                self.log("已生成 %s（%.2fs / 耗时 %.1fs）" % (os.path.basename(path), dur, cost))
+                self.emit("toast", {"text": "已生成，音频 %.1f 秒" % dur, "kind": "ok"})
+                # 日志里已经带时间了，文件名前面那个时间戳纯属重复；
+                # 文本生成的名字又长又带日文，掐一段够认出来就行
+                fname = re.sub(r"^\d{8}_\d{6}_", "", os.path.basename(path))
+                self.log("已生成：%s（音频 %.1f 秒，用时 %.1f 秒）"
+                         % (core.ellipsis(fname, 30), dur, cost))
             except Exception as e:
-                self.log("合成失败: %s" % e)
+                self.log("合成失败: %s" % core.friendly_error(e))
                 self.emit("toast", {"text": "合成失败", "kind": "err"})
             finally:
                 # 号码变了说明这次已经被停止、或者被新的一次顶替了。这时候
