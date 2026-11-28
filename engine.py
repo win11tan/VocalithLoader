@@ -1575,7 +1575,12 @@ class Engine:
         for key, exts, label in (("gpt_path", (".ckpt",), "GPT 权重"),
                                  ("sovits_path", (".pth",), "SoVITS 权重")):
             cur = (cfg.get(key) or "").strip()
-            if cur and os.path.isfile(cur):
+            if not cur:
+                # 从来没设置过。这不叫「位置失效」，替用户挑一个再告诉他
+                # 「文件换了位置」是在编故事，而且挑到的角色常常对不上。
+                # 留空让自检去提示，或者让用户自己选。
+                continue
+            if os.path.isfile(cur):
                 continue
             share = budget * 0.35 if key == "gpt_path" else budget * 0.25
             new = self._pick_weight(exts, role, share)
@@ -1583,8 +1588,14 @@ class Engine:
                 fixed.append({"what": label, "old": cur, "new": new})
                 cfg[key] = new
 
+        # 权重刚刚可能被换成了另一个角色的，role 得重算。用上面那个旧值
+        # （有可能本来就是空串）去挑参考音频，会挑到别人身上——雪风的权重
+        # 配海伦娜的参考音频，合成出来的音色就是错的。
+        role = (core.role_from_name(cfg.get("gpt_path") or "")
+                or core.role_from_name(cfg.get("sovits_path") or "")) or role
+
         cur = (cfg.get("ref_audio") or "").strip()
-        if not cur or not os.path.isfile(cur):
+        if cur and not os.path.isfile(cur):
             new = self._pick_ref(role, budget * 0.4)
             if new and new != cur:
                 fixed.append({"what": "参考音频", "old": cur, "new": new})

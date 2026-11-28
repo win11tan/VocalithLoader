@@ -203,6 +203,23 @@ class HealPathsTest(unittest.TestCase):
         fixed = e.heal_paths(budget=0)
         self.assertEqual(fixed, [])
 
+    def test_empty_paths_are_not_treated_as_moved(self):
+        # 第一次运行时配置全是空的，目录里却有现成的权重。这时候替用户
+        # 挑一个、再弹「有 3 个文件换了位置」，是在编一个不存在的历史，
+        # 而且挑到的权重和参考音频经常不是同一个角色。
+        ckpt = os.path.join(self.gsv, "GPT_weights_v2Pro", "helena-e12.ckpt")
+        open(ckpt, "wb").close()
+        e = self.make()
+        e.cfg["gsv_dir"] = self.gsv
+        e.cfg["gpt_path"] = ""
+        e.cfg["sovits_path"] = ""
+        e.cfg["ref_audio"] = ""
+        fixed = e.heal_paths(budget=0)
+        self.assertEqual(fixed, [], "没设置过就不该报「换了位置」")
+        self.assertEqual(e.cfg["gpt_path"], "")
+        self.assertEqual(e.cfg["sovits_path"], "")
+        self.assertEqual(e.cfg["ref_audio"], "")
+
 
 class TrainingRefsTest(unittest.TestCase):
     def setUp(self):
