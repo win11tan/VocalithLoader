@@ -45,7 +45,8 @@ except Exception:  # pragma: no cover
 APP_TITLE = "VocalithLoader"
 APP_VERSION = "1.0.4"
 
-# 服务端每合完一句就会打这行，用来数真实进度
+# 服务端每**开始**处理一句就打这行，用来锚定跑到第几句（不是做完才打，
+# 当「已完成」用会把进度顶到满格然后整句不动，见 engine.watch_progress）
 PROGRESS_MARK = "前端处理后的文本"
 # 服务端每加载一项权重会打一行 Loading ... weights
 LOAD_MARK = "Loading "
@@ -323,7 +324,7 @@ def count_marks(log_path, offset, mark):
 
 
 def read_progress(log_path, offset):
-    """数「完成一句」的标记，用来算合成进度。"""
+    """数「开始处理一句」的标记，用来锚定合成进度。"""
     return count_marks(log_path, offset, PROGRESS_MARK)
 
 

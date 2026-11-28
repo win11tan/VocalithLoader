@@ -818,7 +818,14 @@ class Engine:
         return {"ok": True}
 
     def watch_progress(self):
-        """两处日志拼出真实进度：out 数句子，err 数句内 token。"""
+        """两处日志拼出真实进度：out 数句子，err 数句内 token。
+
+        服务端那个「前端处理后的文本」是在每句**开始前**打的，不是做完才打。
+        早先这里把它当「已完成」来数，于是最后一句话还没开始算就已经
+        done == total，进度条顶到 99% 之后整句推理期间一格不动——
+        单句合成尤其明显，点了合成直接跳到满格再干等。
+        现在它只当作「进行到第几句」的锚点，句内进度再靠耗时兜底。
+        """
         out_path = os.path.join(LOG_DIR, "api_out.log")
         err_path = os.path.join(LOG_DIR, "api_err.log")
         offset = self.prog_offset or 0
@@ -828,6 +835,9 @@ class Engine:
         inside = 0.0
         best = 0.0
         t0 = time.time()
+        est = getattr(self, "prog_est", 0) or 0
+        # 估计只是心理预期，真跑起来偏慢很正常，先留一成余量再拿来当前进速度
+        span = max(3.0, est * 1.1) if est else 0.0
         for _ in range(3600):
             if not self.busy:
                 break
@@ -841,22 +851,31 @@ class Engine:
             err_offset, frac = core.read_tqdm(err_path, err_offset)
             if frac is not None:
                 inside = frac
-            value = (done + max(0.0, min(1.0, inside))) / float(total)
-            value = max(best, min(0.995, value))
+            spent = time.time() - t0
+            # 第 done 句此刻正在跑，它只能算到 (done-1) 整句做完；
+            # tqdm 那个分母 1500 是 token 上限，短句几百步就出 EOS 了，
+            # 所以句内分量只用来微调，真正让条子往前走的是下面这条耗时兜底
+            value = (max(0, done - 1) + max(0.0, min(1.0, inside))) / float(total)
+            if span:
+                over = spent / span
+                # 耗时尚在估计之内就按比例匀速爬；超过估计时间说明这台机器
+                # 比估算的慢（纯 CPU 常见慢两三倍），继续往 99% 磨但越接近越慢，
+                # 免得提前顶满之后又变成一格不动
+                guess = min(0.95, 0.95 * over) if over <= 1 else 0.95 + 0.04 * (1 - 1.0 / over)
+                value = max(value, guess)
+            value = max(best, min(0.99, value))
             best = value
-            wait = "（已等待 %.0f 秒）" % (time.time() - t0)
-            est = getattr(self, "prog_est", 0) or 0
+            wait = "（已等待 %.0f 秒）" % spent
             if est:
                 wait = "（已等待 %.0f 秒 / 预计 %s）" % (
-                    time.time() - t0,
+                    spent,
                     ("%d 秒" % est) if est < 90 else ("%d 分 %d 秒" % (int(est) // 60, int(est) % 60)))
-            if done >= total:
-                text = "已完成 %d/%d 句%s" % (total, total, wait)
-            elif done == 0 and value < 0.005:
+            if done == 0:
                 text = "正在切分文本、提取特征…%s" % wait
+            elif done < total:
+                text = "正在合成第 %d/%d 句%s" % (done, total, wait)
             else:
-                text = "已完成 %d/%d 句 · 正在合成第 %d 句%s" % (
-                    done, total, done + 1, wait)
+                text = "正在合成最后一句%s" % wait
             self.progress(value, text)
 
     def watch_estimate(self):

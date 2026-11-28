@@ -8,6 +8,8 @@ import json
 import os
 import sys
 import tempfile
+import threading
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -220,6 +222,81 @@ class SelfCheckTest(EngineTestBase):
         rows = {it[0]: it for it in e.self_check()}
         self.assertTrue(rows["GPT 权重"][1])
         self.assertTrue(rows["SoVITS 权重"][1])
+
+
+class ProgressTest(EngineTestBase):
+    """进度条要真的动。
+
+    踩过的坑：服务端那句「前端处理后的文本」是每句**开始前**打的，早先被当成
+    「做完一句」来数。单句合成时标记一出现就有 done == total，进度条立刻顶到
+    99%，然后整段推理（显卡上几秒、CPU 上几十秒）一格不动，看着像卡死了。
+    """
+
+    def _bar(self, e, seconds, append_after=None):
+        """跑一会儿 watch_progress，收集它推上去的进度值。"""
+        seen = []
+        text = []
+        e.busy = True
+
+        def grab(v, t="", mode="determinate"):
+            seen.append(v)
+            text.append(t)
+
+        e.progress = grab
+        th = threading.Thread(target=e.watch_progress, daemon=True)
+        th.start()
+        if append_after:
+            time.sleep(seconds / 2.0)
+            self._mark(append_after)
+            time.sleep(seconds / 2.0)
+        else:
+            time.sleep(seconds)
+        e.busy = False
+        th.join(timeout=2.0)
+        return seen, text
+
+    def _mark(self, sentence):
+        with open(os.path.join(engine_mod.LOG_DIR, "api_out.log"), "a",
+                  encoding="utf-8") as f:
+            f.write("前端处理后的文本(每句): ['%s']\n" % sentence)
+
+    def test_single_sentence_does_not_jump_to_full(self):
+        e = self.make()
+        self._mark("只有一句")
+        e.prog_total = 1
+        e.prog_offset = 0
+        e.prog_err_offset = 0
+        e.prog_est = 10
+        seen, _ = self._bar(e, 0.6)
+        self.assertTrue(seen, "进度线程一个值都没推")
+        self.assertLess(seen[0], 0.9,
+                        "第一句刚开始就快满格，说明那个标记又被当成「已经做完」了")
+
+    def test_second_sentence_moves_the_bar_past_half(self):
+        e = self.make()
+        self._mark("第一句")
+        e.prog_total = 2
+        e.prog_offset = 0
+        e.prog_err_offset = 0
+        e.prog_est = 60          # 拉长估算时间，让耗时兜底几乎不参与
+        seen, text = self._bar(e, 0.8, append_after="第二句")
+        self.assertLess(seen[0], 0.1, "第一句还没跑完，进度不该先跳")
+        self.assertGreater(seen[-1], 0.4, "第二句已经开始了，进度该过一半")
+        self.assertFalse(any("已完成" in t for t in text),
+                         "句子才刚开始处理，不能说已完成")
+
+    def test_last_sentence_is_not_reported_as_done(self):
+        # 最后一句正在跑的时候，界面只能说「正在合成最后一句」，
+        # 不能把「已完成 N/N」摆出来，否则用户会以为卡在收尾不动
+        e = self.make()
+        self._mark("第一句")
+        e.prog_total = 1
+        e.prog_offset = 0
+        e.prog_err_offset = 0
+        e.prog_est = 30
+        _, text = self._bar(e, 0.5)
+        self.assertTrue(text)
+        self.assertFalse(any("已完成" in t for t in text))
 
 
 class CancelTest(EngineTestBase):
