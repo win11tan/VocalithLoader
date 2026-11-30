@@ -298,21 +298,44 @@ def ui_path():
     return os.path.join(RES, "ui", "index.html")
 
 
+def _boot_log(msg, reset=False):
+    """记下启动到哪一步。
+
+    打包版没有控制台，真卡住的时候既不退出也不报错，用户看到的只是
+    「双击没反应」。留一行时间戳在 logs\\startup.log 里，下次才有得查。
+    """
+    try:
+        d = engine_mod.LOG_DIR
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "startup.log"), "w" if reset else "a",
+                  encoding="utf-8") as f:
+            f.write("%s %s\n" % (time.strftime("%H:%M:%S"), msg))
+    except Exception:
+        pass
+
+
 def main():
+    _boot_log("启动 %s" % core.APP_VERSION, reset=True)
     if webview is None:
+        _boot_log("pywebview 没装上")
         return 1
     bridge = Bridge()
     eng = engine_mod.Engine(emit=bridge.emit)
     api = Api(eng, bridge)
+    _boot_log("引擎就绪")
 
     sw = 1480
     sh = 920
     try:
-        import tkinter as _tk
-        r = _tk.Tk()
-        sw = max(1180, min(1560, int(r.winfo_screenwidth() * 0.76)))
-        sh = max(820, min(980, int(r.winfo_screenheight() * 0.80)))
-        r.destroy()
+        # 屏幕尺寸走系统 API。以前这里 import tkinter 再 Tk()，在源码里跑没事，
+        # 打包成 exe 后这个解释器初始化会卡住，窗口就永远出不来——双击没反应，
+        # 而且没有控制台，什么都不会显示。GetSystemMetrics 不依赖 Tcl 数据。
+        import ctypes
+        _u = ctypes.windll.user32
+        _w, _h = _u.GetSystemMetrics(0), _u.GetSystemMetrics(1)
+        if _w > 0 and _h > 0:
+            sw = max(1180, min(1560, int(_w * 0.76)))
+            sh = max(820, min(980, int(_h * 0.80)))
     except Exception:
         pass
 
@@ -325,6 +348,7 @@ def main():
         background_color="#0a0e13",
     )
     bridge.window = window
+    _boot_log("窗口已创建 %dx%d" % (sw, sh))
     api._window = window
 
     def startup():
@@ -405,6 +429,7 @@ def main():
 
     window.events.loaded += lambda: threading.Thread(target=startup, daemon=True).start()
 
+    _boot_log("进入界面循环")
     try:
         webview.start()
     finally:
