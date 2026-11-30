@@ -22,7 +22,7 @@ Windows 桌面程序，Python + pywebview 起窗口，界面是本地 HTML，没
 ## 下载
 
 **[直接下 Windows 版](https://github.com/win11tan/VocalithLoader/releases/latest)**，
-34 MB 的 zip。解压到任意位置，双击 `VocalithLoader.exe` 就能开。不用装 Python，不用
+31 MB 的 zip。解压到任意位置，双击 `VocalithLoader.exe` 就能开。不用装 Python，不用
 装依赖，不写注册表；不想要了删掉文件夹就行。
 
 第一次打开大概率会被 Windows 拦一下，因为这个 exe 没有代码签名，而签名证书是要花钱的。
@@ -91,7 +91,7 @@ python app.py
 
 **接入**页可以把这里的音色挂到别的程序里的角色上，让那个角色用你调好的声音说话。
 
-目前支持 LingChat。它给角色自己的 `settings.yml` 写四个字段：
+目前支持 LingChat。它给角色自己的 `settings.yml` 写语音类型和四个字段：
 
 ```
 tts_type              gsv
@@ -161,7 +161,8 @@ VocalithLoader.spec   PyInstaller 打包配置
 ## 出问题先看这里
 
 **点了启动服务没反应**
-看 `logs\api_err.log`。多半是 GPT-SoVITS 目录选错了，或者端口被别的程序占着。
+先看 `logs\api_err.log`，多半是 GPT-SoVITS 目录选错了。端口被别的程序占着的话，
+程序会直接把占的是谁、pid 多少摆给你看，不会闷着不动。
 
 **合成很慢**
 先看右下角是显卡还是处理器。有显卡却写着处理器，在「推理设备」那里切过去，
@@ -223,7 +224,7 @@ pyinstaller VocalithLoader.spec
 
 ## 关于这个项目
 
-本人是高中生，住校，一个月才放一次假回家，所以 issue 和 PR 的回复会比较慢。
+我是个高中生，住校，一个月才放一次假回家，所以 issue 和 PR 的回复会比较慢。
 
 开发过程中大量使用了 AI 辅助。需求、调试和设计判断是我自己做的，但相当一部分代码
 由 AI 起草。这点如实写出来，方便你判断能指望它到什么程度——在我测过的环境里能跑，

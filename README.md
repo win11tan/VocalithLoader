@@ -24,7 +24,7 @@ the program talks to the network. Copy the folder to another machine and it stil
 ## Download
 
 **[Get the Windows build](https://github.com/win11tan/VocalithLoader/releases/latest)** —
-a 34 MB zip. Unzip it anywhere and double-click `VocalithLoader.exe`. No Python, no
+a 31 MB zip. Unzip it anywhere and double-click `VocalithLoader.exe`. No Python, no
 dependencies, nothing written to the registry; delete the folder to uninstall.
 
 Windows SmartScreen will probably warn you on first launch: the executable is unsigned,
@@ -111,8 +111,8 @@ restarting the service.
 The **Link** tab attaches a character in another program to the voice you tuned here,
 so that program speaks with your model.
 
-LingChat is supported today. Four fields are written into the character's own
-`settings.yml`:
+LingChat is supported today. It writes the voice type plus four fields into the
+character's own `settings.yml`:
 
 ```
 tts_type              gsv
@@ -122,7 +122,7 @@ gsv_voice_filename    the reference clip
 gsv_voice_text        the reference text
 ```
 
-All four go in together or none do. A half-written config does not raise an error —
+The four fields go in together or none do. A half-written config does not raise an error —
 it just produces a voice that is not the one you picked.
 
 Pick a character, press **Link**, then press **Test sound**.
@@ -191,8 +191,9 @@ VocalithLoader.spec    PyInstaller build config
 ## Troubleshooting
 
 **Start service does nothing**
-Check `logs\api_err.log`. Usually the GPT-SoVITS directory is wrong, or the port is
-taken by another program.
+Check `logs\api_err.log` first — usually the GPT-SoVITS directory is wrong. If the port
+is held by another program, the app names that program and its PID instead of failing
+silently.
 
 **Synthesis is slow**
 Check the bottom-right corner — GPU or CPU? If it says CPU while you have a GPU, switch
@@ -264,13 +265,13 @@ unofficial, non-commercial, and free of charge.
 
 ## About this project
 
-Built by a high-school student in China who only gets home once a month, so replies to
-issues and pull requests can take a while.
+I'm a high school student in China. I board at school and only get home about once a
+month, so replies to issues and pull requests can take a while.
 
-AI assistants were used heavily throughout development. The requirements, debugging, and
-design decisions are mine, but a fair amount of the code was drafted with AI help. I am
-writing this down so you know what to expect: it runs in the setups I have tested, and
-beyond that I cannot make promises.
+I leaned on AI assistants heavily while building this. The requirements, the debugging
+and the design decisions are mine, but a good part of the code was drafted with their
+help. I'm writing that down so you know what to expect: it runs in the setups I have
+tested, and past those I can't promise anything.
 
 Bug reports and corrections are welcome. If something breaks on your machine, an issue
 with your Windows version, GPU, and GPT-SoVITS version will help a lot.
