@@ -17,6 +17,10 @@ Windows 桌面程序，Python + pywebview 起窗口，界面是本地 HTML，没
 
 ![VocalithLoader 界面：左侧选模型与参考音频，右侧写台词合成](docs/screenshots/interface.jpg)
 
+![一次真实的合成：进度条走到头，波形在下方出现](docs/screenshots/demo.webp)
+
+上面这段是一次没有剪辑过的运行：进度条走到头，波形和频谱在下方出现，日志记下结果，没有加速。
+
 ---
 
 ## 下载

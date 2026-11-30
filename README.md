@@ -19,6 +19,11 @@ the program talks to the network. Copy the folder to another machine and it stil
 
 ![VocalithLoader — pick a model and reference clip on the left, write lines on the right](docs/screenshots/interface.jpg)
 
+![One real synthesis run — the progress bar reaches the end and the waveform appears underneath](docs/screenshots/demo.webp)
+
+The animation above is an unedited run: the bar walks to the end, the waveform and spectrum
+appear underneath, and the log records the result. It is not sped up.
+
 ---
 
 ## Download
