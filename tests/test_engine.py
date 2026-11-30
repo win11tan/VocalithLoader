@@ -12,6 +12,8 @@ import threading
 import time
 import unittest
 
+import requests
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import core  # noqa: E402
 import engine as engine_mod  # noqa: E402
@@ -326,6 +328,86 @@ class CancelTest(EngineTestBase):
         e.cancel_synth()
         self.assertNotEqual(e._synth_gen, my_gen)
         self.assertFalse(e.busy)
+
+
+class PortProbeTest(EngineTestBase):
+    """9880 上蹲着的是谁。
+
+    判错的代价是双向的：把真服务当外人，用户点了「结束它」就白杀掉一份能用的；
+    把外人当服务，后面每次合成都会莫名其妙失败。
+    """
+
+    def _routes(self, table):
+        """按 URL 尾部返回假响应，值是异常实例就抛出来。"""
+        orig = engine_mod.requests.get
+
+        def fake(url, **kw):
+            for suffix, resp in table.items():
+                if url.endswith(suffix):
+                    if isinstance(resp, Exception):
+                        raise resp
+                    return resp
+            raise AssertionError("没预料到的请求：" + url)
+
+        engine_mod.requests.get = fake
+        self.addCleanup(setattr, engine_mod.requests, "get", orig)
+
+    def test_recognises_service_behind_a_forwarder(self):
+        # 中间夹一层转发时 server 头是中间层的名字，/tts 也照样 500，
+        # 光看这两样会把能用的服务判成外人
+        e = self.make()
+        self._routes({
+            "/openapi.json": _FakeResp(200, "application/json", '{"paths": {"/tts": {}}}'),
+            "/tts": _FakeResp(500, "text/plain; charset=utf-8", "Internal Server Error",
+                              {"server": "BaseHTTP/0.6 Python/3.14",
+                               "content-type": "text/plain; charset=utf-8"}),
+        })
+        self.assertTrue(e.probe_service(),
+                        "转发后面还是真服务，不能因为 server 头换人就判成外人")
+
+    def test_plain_http_server_is_not_the_service(self):
+        e = self.make()
+        self._routes({
+            "/openapi.json": _FakeResp(404, "text/html", "not found"),
+            "/tts": _FakeResp(500, "text/plain", "Internal Server Error",
+                              {"server": "BaseHTTP/0.6 Python/3.14",
+                               "content-type": "text/plain"}),
+        })
+        self.assertFalse(e.probe_service())
+
+    def test_openapi_missing_falls_back_to_uvicorn_header(self):
+        e = self.make()
+        self._routes({
+            "/openapi.json": requests.ConnectionError("no route"),
+            "/tts": _FakeResp(405, "application/json", "{}", {"server": "uvicorn"}),
+        })
+        self.assertTrue(e.probe_service(), "openapi 拿不到时，老判据还得兜底")
+
+    def test_port_owner_on_free_port(self):
+        e = self.make()
+        e.cfg["host"] = "127.0.0.1"
+        e.cfg["port"] = 60123
+        info = e.port_owner()
+        self.assertEqual(info["pid"], 0, "空端口没有主人，别瞎编一个")
+        self.assertFalse(info["self"])
+        self.assertEqual(info["port"], 60123)
+        for k in ("name", "exe", "gsv"):
+            self.assertIn(k, info, "返回结构要稳定，前端按这几个字段摆文案")
+
+    def test_port_state_is_free_when_nobody_listens(self):
+        e = self.make()
+        e.cfg["host"] = "127.0.0.1"
+        e.cfg["port"] = 60123
+        st = e.port_state()
+        self.assertEqual(st["state"], "free")
+        self.assertIsNone(st["owner"])
+
+
+class _FakeResp:
+    def __init__(self, status=200, ctype="application/json", text="", headers=None):
+        self.status_code = status
+        self.headers = headers if headers is not None else {"content-type": ctype}
+        self.text = text
 
 
 class FriendlyErrorTest(unittest.TestCase):

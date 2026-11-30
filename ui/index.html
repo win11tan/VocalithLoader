@@ -20,6 +20,10 @@
         <span class="logo">VOCALITH LOADER</span>
         <span class="sub" data-i18n="sub">GPT-SoVITS 权重推理</span>
       </div>
+      <nav class="tabs" id="tabs">
+        <button class="tab on" data-page="synth" data-i18n="tab.synth">合成</button>
+        <button class="tab" data-page="link" data-i18n="tab.link">接入</button>
+      </nav>
       <div class="top-actions">
         <button class="btn ghost" id="btnBg" data-i18n="btn.bg" data-i18n-title="tip.bg">背景图</button>
         <button class="btn ghost" id="btnExport" data-i18n="btn.export">导出配置</button>
@@ -41,7 +45,7 @@
     </section>
 
     <!-- 主区：左模型 / 右合成 -->
-    <main class="main">
+    <main class="main" id="pageSynth">
       <div class="col left">
         <section class="card" id="cardModel">
           <h2><span data-i18n="card.model">模型权重</span> <span class="hint" data-i18n="hint.model">扫描 GPT_weights* / SoVITS_weights*</span></h2>
@@ -130,6 +134,52 @@
           <div class="prog-text" id="progText"></div>
           <canvas class="spec" id="specCanvas"></canvas>
           <div class="note" id="info">—</div>
+        </section>
+      </div>
+    </main>
+
+    <!-- 第二页：外部客户端接入 -->
+    <main class="linkpage" id="pageLink" hidden>
+      <div class="lc-col narrow">
+        <section class="card">
+          <h2><span class="step">1</span><span data-i18n="link.client">找到客户端</span>
+              <span class="hint" data-i18n="link.clienthint">目前支持 LingChat</span></h2>
+          <div class="row nowrap">
+            <input class="inp grow" id="lcDir" data-i18n-ph="ph.lcdir" placeholder="LingChat 安装目录">
+            <button class="btn ghost" id="btnLcPick" data-i18n="link.pick">浏览</button>
+          </div>
+          <div class="row">
+            <button class="btn ghost" id="btnLcScan" data-i18n="link.scan">重新探测</button>
+            <button class="btn" id="btnLcStart" style="display:none">启动服务</button>
+            <span class="note inline" id="lcPort"></span>
+          </div>
+          <div class="note" id="lcState">还没探测</div>
+        </section>
+
+        <section class="card growable">
+          <h2><span class="step">2</span><span data-i18n="link.roles">选角色</span>
+              <span class="hint" data-i18n="link.roleshint">先在合成页把音色调好</span></h2>
+          <div class="lc-list" id="lcList"></div>
+          <div class="lc-tips" data-i18n="link.rolesfoot">角色是从 LingChat 的角色目录读的。列表不全就先打开一次 LingChat，再点上面那个重新探测。</div>
+        </section>
+      </div>
+
+      <div class="lc-col wide">
+        <section class="card growable">
+          <h2><span class="step">3</span><span data-i18n="link.act">接入</span>
+              <span class="hint" data-i18n="link.acthint">这个角色以后就用这套音色说话</span></h2>
+          <div class="lc-sum" id="lcSum">—</div>
+          <div class="row lc-acts">
+            <button class="btn accent" id="btnLcBind" data-i18n="link.bind">一键接入</button>
+            <button class="btn" id="btnLcTest" data-i18n="link.test">测试出声</button>
+            <button class="btn ghost danger" id="btnLcUnbind" data-i18n="link.unbind">断开接入</button>
+          </div>
+          <div class="lc-tips">
+            <div class="lc-tips-h" data-i18n="link.after">接入之后</div>
+            <div data-i18n="link.after1">· 在 LingChat 里切到这个角色，它自己会把权切换成上面的，不用你手动调</div>
+            <div data-i18n="link.after2">· 这个程序要一直开着，9880 上有服务，它才出得了声</div>
+            <div data-i18n="link.after3">· 想还原就点「断开接入」，会回到接入之前的配置</div>
+          </div>
         </section>
       </div>
     </main>

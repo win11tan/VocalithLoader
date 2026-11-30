@@ -106,6 +106,41 @@ restarting the service.
 5. Type the text and click **Synthesize**
 6. Results appear in the history — double-click to play, right-click to reveal in folder
 
+## Linking to a chat client
+
+The **Link** tab attaches a character in another program to the voice you tuned here,
+so that program speaks with your model.
+
+LingChat is supported today. Four fields are written into the character's own
+`settings.yml`:
+
+```
+tts_type              gsv
+gsv_gpt_model_name    path to the .ckpt
+gsv_sovits_model_name path to the .pth
+gsv_voice_filename    the reference clip
+gsv_voice_text        the reference text
+```
+
+All four go in together or none do. A half-written config does not raise an error —
+it just produces a voice that is not the one you picked.
+
+Pick a character, press **Link**, then press **Test sound**.
+Link only writes the config; Test sound is what proves the service can speak with it.
+After that, switching to the character inside LingChat swaps the weights by itself.
+
+Two things worth knowing:
+
+- **Port 9880 cannot move.** LingChat sends its synthesis requests straight to
+  `127.0.0.1:9880`, so this app has to be the one listening there. When something else
+  holds the port, the app tells you what it is and offers to close it — a different
+  port would synthesize fine but break the link.
+- **Changing the config does not need a LingChat restart.** It re-reads the character
+  config while running.
+
+**Unlink** restores the backup taken before the first link. Backups are kept per
+character, a few of the most recent ones.
+
 ## Timbre and delivery are two different things
 
 The SoVITS weights decide the **timbre** — who is speaking. The reference clip decides

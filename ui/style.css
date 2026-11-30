@@ -321,3 +321,109 @@ html, body {
 .preset .name { color: var(--accent); font-weight: 600; }
 .preset .detail { color: #7f93ad; font-size: 12px; flex: 1; }
 .empty { color: #7f93ad; font-size: 13px; line-height: 1.8; }
+
+/* ── 页签与第二页 ─────────────────────────────────────── */
+.tabs { display: flex; gap: 4px; margin-left: 10px; flex: 0 0 auto; }
+.tab {
+  padding: 6px 16px; font-size: 12.5px; letter-spacing: 0.02em;
+  color: var(--dim); background: rgba(20, 28, 38, 0.6);
+  border: 1px solid var(--edge); border-radius: 999px;
+  cursor: pointer; transition: color .15s, border-color .15s, background .15s;
+}
+.tab:hover { color: var(--fg); border-color: var(--edge-hot); }
+.tab.on {
+  color: #06131a; background: linear-gradient(180deg, #4ee8c3, #2fc9a8);
+  border-color: transparent; font-weight: 600;
+}
+.main[hidden], .linkpage[hidden] { display: none; }
+/* 接入页不摆合成页的目录栏和生成历史：这两样在这里只会抢位置 */
+body[data-page="link"] .toolbar,
+body[data-page="link"] .hist { display: none; }
+/* 卡片贴合内容，剩下的高度全给日志 —— 测试接入时正好要滚它 */
+body[data-page="link"] .bottom { flex: 1 1 auto; min-height: 176px; }
+body[data-page="link"] .logcard { flex: 1 1 auto; }
+
+.linkpage {
+  flex: 0 0 auto; display: flex; gap: 10px;
+  align-items: flex-start; min-height: 0;
+}
+.lc-col { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+.lc-col.narrow { flex: 0 0 336px; }
+.lc-col.wide { flex: 1 1 auto; min-width: 0; }
+.lc-col > .card.growable { flex: 0 0 auto; }
+
+/* 步骤小圆点 */
+.step {
+  flex: 0 0 auto; align-self: center;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 16px; height: 16px; border-radius: 50%;
+  font-size: 10px; font-weight: 700; letter-spacing: 0;
+  color: #06131a; background: var(--accent);
+}
+
+.note.warn { color: var(--warn); }
+
+/* 角色列表 */
+.lc-list {
+  display: flex; flex-direction: column; gap: 6px;
+  flex: 0 1 auto; min-height: 0; max-height: 300px;
+  overflow-y: auto; padding-right: 2px;
+}
+.lc-item {
+  display: flex; align-items: center; gap: 8px; padding: 9px 11px;
+  border-radius: 10px; background: var(--card-soft);
+  border: 1px solid var(--edge); cursor: pointer;
+}
+.lc-item:hover { border-color: var(--edge-hot); }
+.lc-item.on { border-color: var(--accent); background: rgba(57, 255, 209, 0.08); }
+.lc-name {
+  flex: 0 1 auto; min-width: 0;
+  font-size: 12.5px; color: var(--fg);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.lc-sub {
+  margin-left: auto; flex: 0 1 auto; max-width: 132px;
+  font-size: 11px; color: #6f829c;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.lc-tag {
+  flex: 0 0 auto; margin-left: 6px; padding: 1px 7px;
+  border-radius: 999px; border: 1px solid transparent; font-size: 11px;
+}
+.lc-tag.ok { color: var(--accent); border-color: rgba(57, 255, 209, 0.35); }
+.lc-tag.warn { color: var(--warn); border-color: rgba(255, 200, 87, 0.3); }
+.lc-tag.off { color: #6f829c; border-color: rgba(110, 130, 156, 0.28); }
+
+/* 接入详情：几行人话，而不是一坨 yaml */
+.lc-sum {
+  flex: 0 1 auto; min-height: 0; max-height: 300px; overflow-y: auto;
+  font-size: 12.5px; color: var(--dim);
+}
+.lc-head {
+  display: flex; align-items: baseline; gap: 8px;
+  padding-bottom: 9px; margin-bottom: 8px; border-bottom: 1px solid var(--edge);
+}
+.lc-head b { font-size: 14.5px; font-weight: 600; color: var(--fg); }
+.lc-sec {
+  margin: 12px 0 4px; padding-top: 10px;
+  border-top: 1px dashed rgba(110, 140, 175, 0.22);
+  font-size: 11px; color: #7b8ca6; letter-spacing: 0.3px;
+}
+.lc-row { display: flex; gap: 10px; padding: 4px 0; align-items: baseline; }
+.lc-k { flex: 0 0 66px; font-size: 12px; color: #7b8ca6; }
+.lc-v { flex: 1 1 auto; min-width: 0; color: #cfe0f5; word-break: break-all; }
+.lc-v.dim { color: var(--dim); }
+.lc-v.dim b { color: #cfe0f5; font-weight: 600; }
+
+/* 三个动作：主 / 验 / 拆，拆的放远一点、悬停才转红 */
+.lc-acts { margin-top: 4px; }
+.lc-acts .danger { margin-left: auto; }
+.lc-acts .danger:hover { color: var(--err); border-color: rgba(255, 107, 107, 0.42); }
+
+/* 贴底的说明，把卡片下半截的空变成能读的东西 */
+.lc-tips {
+  margin-top: auto; padding-top: 10px;
+  border-top: 1px dashed rgba(110, 140, 175, 0.18);
+  font-size: 11.5px; line-height: 1.9; color: #6f829c;
+}
+.lc-tips-h { color: #8194ae; margin-bottom: 2px; }

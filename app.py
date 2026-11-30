@@ -128,6 +128,34 @@ class Api:
     def get_monitor(self):
         return self.engine.monitor_payload()
 
+    # ── 接入外部客户端 ──────────────────────────────────────
+    def lingchat_scan(self, path=""):
+        return self.engine.lingchat_scan(path)
+
+    def lingchat_bind(self, folder):
+        return self.engine.lingchat_bind(folder)
+
+    def lingchat_unbind(self, folder):
+        return self.engine.lingchat_unbind(folder)
+
+    def lingchat_test(self, folder):
+        return self.engine.lingchat_test(folder)
+
+    def port_probe(self):
+        """接入页轮询端口用：只报身份，不重扫角色目录。"""
+        return self.engine.port_state()
+
+    def pick_link_dir(self):
+        try:
+            import webview as wv
+            picked = self._window.create_file_dialog(wv.FOLDER_DIALOG, allow_multiple=False)
+        except Exception:
+            return {"ok": False, "msg": "对话框打不开"}
+        if not picked:
+            return {"ok": False, "msg": "取消"}
+        path = picked[0] if isinstance(picked, (list, tuple)) else picked
+        return {"ok": True, "path": path}
+
     # ── 工具 ────────────────────────────────────────────────
     def self_check(self):
         return self.engine.self_check()

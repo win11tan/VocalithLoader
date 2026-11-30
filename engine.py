@@ -28,6 +28,7 @@ import time
 from collections import deque
 
 import core
+import linkage
 
 HERE_APP = os.path.dirname(os.path.abspath(__file__))
 # 内置照片打包后在临时解包目录里，exe 同级找不到
@@ -199,9 +200,22 @@ class Engine:
 
         /tts 不带参数会走异常分支返回 500（text/plain），所以不能只认 400/422，
         最可靠的判据是响应头里的 server: uvicorn。
+
+        但 9880 和真服务之间夹一层转发（抓包记录器、端口映射、反代）时，
+        server 头会被换成中间层的名字，光看头就会把能用的服务判成外人。
+        所以先问 /openapi.json：那是 FastAPI 自带的接口表，只要转到了真服务
+        就会返回，里面有没有 /tts 就能说明对面认不认这个接口。
         """
+        base = self.api_base()
         try:
-            r = requests.get(self.api_base() + "/tts", timeout=3)
+            r = requests.get(base + "/openapi.json", timeout=3)
+            ctype = (r.headers.get("content-type") or "").lower()
+            if r.status_code == 200 and "json" in ctype and "/tts" in (r.text or ""):
+                return True
+        except Exception:
+            pass
+        try:
+            r = requests.get(base + "/tts", timeout=3)
             server = (r.headers.get("server") or "").lower()
             ctype = (r.headers.get("content-type") or "").lower()
             if "uvicorn" in server:
@@ -211,6 +225,48 @@ class Engine:
             return False
         except Exception:
             return False
+
+    def port_owner(self, port=None):
+        """端口上蹲着的是谁：只读地问一遍系统，不动现场。
+
+        「端口被占用」是最没用的一句话——用户既不知道被谁占的，也不知道
+        能不能挪开。这里把进程号、映像名、是不是本程序起的都带出去，
+        前端才有东西可摆，也才谈得上让用户选怎么处理。
+        """
+        port = int(port or self.cfg.get("port") or 9880)
+        info = {"port": port, "pid": self.find_listener_pid(port),
+                "name": "", "exe": "", "self": False, "gsv": False}
+        if not info["pid"]:
+            return info
+        try:
+            info["self"] = bool(self.proc and self.proc.poll() is None
+                                and self.proc.pid == info["pid"])
+        except Exception:
+            pass
+        try:
+            import psutil
+            p = psutil.Process(info["pid"])
+            info["name"] = p.name()
+            try:
+                info["exe"] = p.exe()
+            except Exception:
+                pass
+            try:
+                cmd = p.cmdline() or []
+            except Exception:
+                cmd = []
+            info["gsv"] = any("api_v2.py" in (c or "") for c in cmd)
+        except Exception:
+            pass
+        return info
+
+    def port_state(self):
+        """端口现在是什么身份。合成页和接入页都问这一个，不许各判各的。"""
+        if not self.port_open():
+            return {"state": "free", "owner": None}
+        if self.probe_service():
+            return {"state": "gsv", "owner": self.port_owner()}
+        return {"state": "other", "owner": self.port_owner()}
 
     def find_listener_pid(self, port=None):
         """谁在占着这个端口。拿不到就返回 0，别让统计本身把流程弄崩。"""
@@ -333,8 +389,15 @@ class Engine:
                          "想要准确的进度就点「接管并重启」")
                 self.emit("state", {"ready": True, "busy": False, "msg": "复用现有服务"})
                 return {"ok": True, "msg": "已复用现有服务", "reused": True,
-                        "pid": pid, "port": self.cfg.get("port")}
-            return {"ok": False, "msg": "端口 %s 被别的程序占用" % self.cfg["port"]}
+                        "pid": pid, "port": self.cfg.get("port"),
+                        "owner": self.port_owner()}
+            owner = self.port_owner()
+            who = "%s（pid %s）" % (owner.get("name") or "一个认不出来的程序",
+                                   owner.get("pid") or "未知")
+            self.log("端口 %s 上蹲着的是 %s，它不是 GPT-SoVITS，没法直接用；"
+                     "这个端口不能换，LingChat 那边写死了它" % (self.cfg.get("port"), who))
+            return {"ok": False, "busy": True, "owner": owner,
+                    "msg": "端口 %s 上占着的是 %s，不是 GPT-SoVITS" % (self.cfg.get("port"), who)}
 
         os.makedirs(LOG_DIR, exist_ok=True)
         out = open(os.path.join(LOG_DIR, "api_out.log"), "ab")
@@ -1048,6 +1111,108 @@ class Engine:
             return True
         except OSError:
             return False
+
+    # ── 接入外部客户端 ──────────────────────────────────────
+    def lingchat_scan(self, path=""):
+        """找客户端、列角色。找到哪家、连不连得上都一次报清。"""
+        root = path or linkage.find_client()
+        if not root:
+            return {"ok": False, "root": "", "roles": [],
+                    "msg": "没找到 LingChat，手动选一下它的安装目录"}
+        if not os.path.isdir(linkage.chars_dir(root)):
+            return {"ok": False, "root": root, "roles": [],
+                    "msg": "这个目录里没有 data\\game_data\\characters，确认选的是 LingChat 根目录"}
+        self.link_root = root
+        st = self.port_state()
+        return {"ok": True, "root": root, "roles": linkage.roles(root),
+                "port_ok": st["state"] != "free",
+                "port_state": st["state"], "port_owner": st["owner"]}
+
+    def lingchat_bind(self, folder):
+        """把当前模型和参考音频写进某个角色。"""
+        root = getattr(self, "link_root", "") or linkage.find_client()
+        if not root:
+            return {"ok": False, "msg": "还没选定 LingChat 目录"}
+        cfg = self.cfg
+        r = linkage.bind(root, folder,
+                         cfg.get("gpt_path") or "", cfg.get("sovits_path") or "",
+                         cfg.get("ref_audio") or "", (cfg.get("prompt_text") or "").strip())
+        if r.get("ok"):
+            self.log("已把当前模型接入 LingChat「%s」" % folder)
+            if not linkage.ping(cfg.get("host", "127.0.0.1"), int(cfg.get("port", 9880))):
+                self.log("提醒：9880 上现在没有服务，LingChat 说话时会连不上")
+        else:
+            self.log("接入失败：%s" % r.get("msg", ""))
+        return r
+
+    def lingchat_unbind(self, folder):
+        root = getattr(self, "link_root", "") or linkage.find_client()
+        if not root:
+            return {"ok": False, "msg": "还没选定 LingChat 目录"}
+        r = linkage.unbind(root, folder)
+        self.log("已断开 LingChat「%s」的接入" % folder if r.get("ok") else "断开失败：%s" % r.get("msg"))
+        return r
+
+    def lingchat_test(self, folder):
+        """拿这个角色自己的配置真合成一句，通不通当场知道。
+
+        会把这套权重切到服务端上，所以测完要把自己的模型再切回来。
+        """
+        root = getattr(self, "link_root", "") or linkage.find_client()
+        if not root:
+            return {"ok": False, "msg": "还没选定 LingChat 目录"}
+        info = linkage.read_role(root, folder)
+        if not info:
+            return {"ok": False, "msg": "读不到这个角色的配置"}
+        if not info["bound"]:
+            return {"ok": False, "msg": "这个角色还没接入"}
+        # ready 只说明「本界面启动的那份」就绪了；端口上跑着别人启动的服务时它一直是
+        # False，直接照着报「服务没起」就把明明能用的服务说没了
+        if self.busy:
+            return {"ok": False, "msg": "服务还在加载模型，等它就绪再测"}
+        st = self.port_state()
+        if st["state"] == "other":
+            o = st["owner"] or {}
+            return {"ok": False, "msg": "9880 上占着的是 %s，不是 GPT-SoVITS，测不了"
+                                        % (o.get("name") or "别的程序")}
+        if st["state"] == "free":
+            return {"ok": False, "msg": "9880 上还没有服务，先启动一个再测"}
+
+        try:
+            self._need_requests()
+            for ep, key in (("/set_gpt_weights", "gpt"), ("/set_sovits_weights", "sovits")):
+                r = requests.get(self.api_base() + ep,
+                                 params={"weights_path": info[key]}, timeout=180)
+                if not r.ok:
+                    return {"ok": False, "msg": "%s 返回 %d" % (ep, r.status_code)}
+            payload = {
+                "text": "こんにちは、テストです。", "text_lang": "ja",
+                "ref_audio_path": info["wav"], "prompt_text": info["text"],
+                "prompt_lang": "ja", "top_k": 15, "top_p": 1.0, "temperature": 1.0,
+                "text_split_method": "cut0", "repetition_penalty": 1.35,
+                "seed": 42, "media_type": "wav", "streaming_mode": False,
+            }
+            r = requests.post(self.api_base() + "/tts", json=payload, timeout=300)
+            ok = r.status_code == 200 and r.content[:4] == b"RIFF"
+            self.log("%s：%s" % ("接入测试通过" if ok else "接入测试失败",
+                                ("产出 %d KB" % (len(r.content) // 1024)) if ok
+                                else "服务端返回 %d" % r.status_code))
+            return {"ok": ok, "bytes": len(r.content),
+                    "msg": "能出声，%.0f KB" % (len(r.content) / 1024.0) if ok
+                           else "服务端返回 %d" % r.status_code}
+        except Exception as e:
+            return {"ok": False, "msg": core.friendly_error(e)}
+        finally:
+            # 测完把这边自己的模型切回去，否则下一次点合成音色就变了
+            try:
+                if self.cfg.get("gpt_path"):
+                    requests.get(self.api_base() + "/set_gpt_weights",
+                                 params={"weights_path": self.cfg["gpt_path"]}, timeout=180)
+                if self.cfg.get("sovits_path"):
+                    requests.get(self.api_base() + "/set_sovits_weights",
+                                 params={"weights_path": self.cfg["sovits_path"]}, timeout=180)
+            except Exception:
+                pass
 
     def self_check(self):
         """返回 [名称, 是否正常, 说明, 是否必需]。

@@ -169,6 +169,10 @@ function renderAllForLang() {
   $("selTLang").value = tl;
   if (dv) $("selDevice").value = dv;
   renderHistory(S.history);
+  // 接入页的文案是拼出来的，切语言得重画一次
+  if (typeof renderLink === "function") {
+    try { renderLink(); } catch (e) { /* 接入页还没初始化 */ }
+  }
 }
 
 /* ── 日志 ─────────────────────────────────────────────── */
@@ -648,6 +652,53 @@ function modal(title, html, okText, okFn, cancelText, cancelFn) {
   }
   $("modalMask").classList.add("on");
 }
+
+/** 启动服务的整套流程。合成页和接入页的按钮都走这一份，免得两页各说各的。 */
+async function startServiceFlow() {
+  const r = await api().start_service();
+  if (r.reused) {
+    // 端口上那个不是这边起的，进度读不到。问一句要不要接管，别自作主张杀别人的进程
+    const o = r.owner || {};
+    const who = o.name
+      ? o.name + "（pid " + (o.pid || r.pid || "?") + "）"
+      : (r.pid ? "进程 " + r.pid : t("另一个程序"));
+    modal(t("端口上已经有服务"),
+      t("端口 {port} 上已经有一个 GPT-SoVITS 服务，是 {who} 起的，不是这个界面启动的。",
+        { port: r.port || "", who: esc(who) }) +
+      "<br><br>" +
+      t("共用它照样能合成，但加载模型和合成的进度都读不到，进度条只能按字数估算。") + "<br>" +
+      t("接管会先把这个进程关掉，再用这里的运行环境重新启动一份，进度就准了，代价是模型要重新加载一次。"),
+      t("接管并重启"), async () => {
+        // 变量别叫 t：那是全局翻译函数的名字，遮住之后这个回调里的文字全对不上
+        const rv = await api().takeover_service();
+        if (!rv.ok) modal(t("接管服务"), esc(rv.msg));
+      },
+      t("先共用着"), null);
+    return r;
+  }
+  if (!r.ok && r.owner) {
+    // 端口上蹲着别人的程序。9880 是 LingChat 写死的地址，
+    // 换端口能合成但接入会断，所以这里不给换端口这条路
+    const o = r.owner;
+    modal(t("9880 被别的程序占着"),
+      t("占着它的是 {name}（pid {pid}），不是 GPT-SoVITS，这个程序没法通过它合成。",
+        { name: esc(o.name || t("一个认不出来的程序")), pid: o.pid || "?" }) +
+      "<br><br>" +
+      t("换端口解决不了：接入是往 127.0.0.1:9880 发请求，LingChat 那边把这个地址写死了，"
+        + "换个口合成能用、接入就断了。") +
+      "<br><br>" +
+      t("「结束它并启动」会直接把那个程序关掉，它没保存的东西会丢。"),
+      t("结束它并启动"), async () => {
+        const rv = await api().takeover_service();
+        if (!rv.ok) modal(t("启动服务"), esc(rv.msg));
+      },
+      t("我自己处理"));
+    return r;
+  }
+  if (!r.ok) modal(t("启动服务"), esc(r.msg));
+  return r;
+}
+
 $("modalOk").addEventListener("click", () => $("modalMask").classList.remove("on"));
 $("modalCancel").addEventListener("click", () => $("modalMask").classList.remove("on"));
 $("modalMask").addEventListener("click", (e) => {
@@ -721,24 +772,7 @@ async function bindUI() {
 
   $("btnStart").onclick = async () => {
     await pushCfg();
-    const r = await api().start_service();
-    if (r.reused) {
-      // 端口上那个不是这边起的，进度读不到。问一句要不要接管，别自作主张杀别人的进程
-      modal(t("端口上已经有服务"),
-        t("端口 {port} 上已经有一个 GPT-SoVITS 服务{pid}，它不是这个界面启动的。",
-          { port: r.port || "", pid: r.pid ? "（进程 " + r.pid + "）" : "" }) +
-        "<br><br>" +
-        t("共用它照样能合成，但加载模型和合成的进度都读不到，进度条只能按字数估算。") + "<br>" +
-        t("接管会先把这个进程关掉，再用这里的运行环境重新启动一份，进度就准了，代价是模型要重新加载一次。"),
-        t("接管并重启"), async () => {
-          // 变量别叫 t：那是全局翻译函数的名字，遮住之后这个回调里的文字全对不上
-          const rv = await api().takeover_service();
-          if (!rv.ok) modal(t("接管服务"), esc(rv.msg));
-        },
-        t("先共用着"), null);
-      return;
-    }
-    if (!r.ok) modal(t("启动服务"), esc(r.msg));
+    await startServiceFlow();
   };
   $("btnStop").onclick = () => api().stop_service();
 
@@ -982,6 +1016,237 @@ async function bindUI() {
 }
 
 /* ── 启动 ─────────────────────────────────────────────── */
+/* ── 第二页：接入外部客户端 ───────────────────────────── */
+const LINK = { root: "", roles: [], sel: "", portOk: false, busy: false };
+
+function showPage(name) {
+  const synth = name !== "link";
+  $("pageSynth").hidden = !synth;
+  $("pageLink").hidden = synth;
+  document.body.dataset.page = name;
+  for (const b of $("tabs").children) b.classList.toggle("on", b.dataset.page === name);
+  if (!synth && !LINK.roles.length) loadLink();
+}
+
+/** 角色现在的状态，用人话说 */
+function lcState(r) {
+  if (r.bound) return { cls: "ok", text: t("已接入") };
+  const ty = (r.tts_type || "").toLowerCase();
+  if (ty === "gsv") return { cls: "warn", text: t("缺参数") };
+  if (!ty) return { cls: "off", text: t("未配置") };
+  return { cls: "off", text: t("未接入") };
+}
+
+/** LingChat 的语音类型名，挑常见的翻成人话，没收录的原样显示 */
+const TTS_NAMES = {
+  gsv: "GPT-SoVITS",
+  sbv2: "SBV2",
+  sbv2api: "SBV2 API",
+  localsbv2api: "SBV2 本地",
+  cosyvoice: "CosyVoice",
+  aivis: "Aivis",
+  opentts: "OpenTTS",
+  fish_s2: "Fish Speech",
+  indextts: "IndexTTS",
+  sva: "SVA",
+};
+
+function ttsName(ty) {
+  const k = (ty || "").toLowerCase();
+  if (!k) return "";
+  return TTS_NAMES[k] || ty;
+}
+
+function lcRow(k, v, dim) {
+  return '<div class="lc-row"><span class="lc-k">' + esc(k) + "</span>" +
+         '<span class="lc-v' + (dim ? " dim" : "") + '">' + v + "</span></div>";
+}
+
+function renderLink() {
+  const box = $("lcList");
+  box.innerHTML = "";
+  if (!LINK.roles.length) {
+    const d = document.createElement("div");
+    d.className = "note";
+    d.textContent = t("没有读到角色，检查一下目录是不是 LingChat 根目录");
+    box.appendChild(d);
+    $("lcSum").innerHTML = '<div class="note">' + t("先在上面挑一个角色") + "</div>";
+    return;
+  }
+  for (const r of LINK.roles) {
+    const st = lcState(r);
+    const sub = r.bound ? baseName(r.gpt) : ttsName(r.tts_type);
+    const d = document.createElement("div");
+    d.className = "lc-item" + (r.folder === LINK.sel ? " on" : "");
+    d.innerHTML = '<span class="lc-name">' + esc(r.title) + "</span>" +
+                  '<span class="lc-sub">' + esc(sub) + "</span>" +
+                  '<span class="lc-tag ' + st.cls + '">' + esc(st.text) + "</span>";
+    d.onclick = () => { LINK.sel = r.folder; renderLink(); };
+    box.appendChild(d);
+  }
+  renderSum();
+}
+
+function renderSum() {
+  const box = $("lcSum");
+  const r = LINK.roles.find((x) => x.folder === LINK.sel);
+  if (!r) {
+    box.innerHTML = '<div class="note">' + t("先在上面挑一个角色") + "</div>";
+    return;
+  }
+  const c = S.cfg || {};
+  const gpt = baseName(c.gpt_path);
+  const sov = baseName(c.sovits_path);
+  const wav = baseName(c.ref_audio);
+  const txt = (c.prompt_text || "").trim();
+
+  // 它现在是什么状况——这句话决定用户知不知道自己会改掉什么
+  let now;
+  if (r.bound && r.gpt) {
+    const same = gpt && baseName(r.gpt) === gpt &&
+                 (!r.sovits || !sov || baseName(r.sovits) === sov);
+    now = t("现在用的是 {m}", { m: "<b>" + esc(baseName(r.gpt)) + "</b>" }) +
+          "，" + (same ? t("和左边选的一致") : t("和左边选的不是同一个"));
+  } else if (r.tts_type) {
+    now = t("现在走 {t}，不经过 GPT-SoVITS", { t: "<b>" + esc(ttsName(r.tts_type)) + "</b>" });
+  } else {
+    now = t("这个角色还没配语音");
+  }
+
+  const html = [];
+  html.push('<div class="lc-head"><b>' + esc(r.title) + "</b>" +
+            '<span class="lc-tag ' + (r.bound ? "ok" : "off") + '">' +
+            esc(r.bound ? t("已接入") : t("还没接入")) + "</span></div>");
+  html.push('<div class="lc-row"><span class="lc-v dim">' + now + "</span></div>");
+  html.push('<div class="lc-sec">' + t("接入后改成") + "</div>");
+  html.push(lcRow(t("音色"), gpt ? esc(gpt) : t("合成页还没选 GPT 模型"), !gpt));
+  html.push(lcRow("SoVITS", sov ? esc(sov) : t("没选"), !sov));
+  html.push(lcRow(t("参考音频"), wav ? esc(wav) : t("没选"), !wav));
+  html.push(lcRow(t("参考文本"),
+    txt ? "「" + esc(txt.length > 32 ? txt.slice(0, 32) + "…" : txt) + "」" : t("空"),
+    !txt));
+  box.innerHTML = html.join("");
+}
+
+async function loadLink() {
+  $("lcState").textContent = t("正在探测…");
+  $("lcPort").textContent = "";
+  $("lcPort").className = "note inline";
+  try {
+    const r = await api().lingchat_scan(($("lcDir").value || "").trim());
+    LINK.root = r.root || "";
+    LINK.roles = r.roles || [];
+    LINK.portOk = !!r.port_ok;
+    // 端口是三种身份，别再只说"正常/没服务"：占着它的是不是 GPT-SoVITS 差别很大
+    LINK.portState = r.port_state || (LINK.portOk ? "gsv" : "free");
+    LINK.portOwner = r.port_owner || null;
+    if (LINK.root) $("lcDir").value = LINK.root;
+    if (LINK.portState === "gsv") {
+      $("lcPort").textContent = t("9880 上有服务");
+    } else if (LINK.portState === "other") {
+      $("lcPort").textContent = t("9880 被别的程序占着");
+      $("lcPort").className = "note inline warn";
+    } else {
+      $("lcPort").textContent = t("9880 没服务");
+      $("lcPort").className = "note inline warn";
+    }
+    // 端口上没服务就在这一页把服务起了，不用切回合成页再切回来
+    const sb = $("btnLcStart");
+    if (LINK.portState === "gsv") {
+      sb.style.display = "none";
+    } else {
+      sb.style.display = "";
+      sb.textContent = LINK.portState === "other" ? t("处理端口") : t("启动服务");
+    }
+    if (!r.ok) {
+      $("lcState").textContent = r.msg || t("探测失败");
+      LINK.roles = [];
+      renderLink();
+      return;
+    }
+    // 换了目录以后旧的选择可能已经不存在了
+    if (!LINK.roles.some((x) => x.folder === LINK.sel)) LINK.sel = "";
+    if (!LINK.sel && LINK.roles.length) {
+      const hit = LINK.roles.find((x) => x.bound) || LINK.roles[0];
+      LINK.sel = hit.folder;
+    }
+    let tail = "";
+    if (LINK.portState === "free") {
+      tail = "，" + t("回合成页启动服务，LingChat 才能出声");
+    } else if (LINK.portState === "other") {
+      tail = "，但 9880 上不是 GPT-SoVITS，回合成页看看怎么处理";
+    }
+    $("lcState").textContent = t("找到 {n} 个角色", { n: LINK.roles.length }) + tail;
+    renderLink();
+  } catch (e) {
+    $("lcState").textContent = t("探测出错：{e}", { e: e });
+  }
+}
+
+/** 等端口上的服务就绪。模型要加载十几秒，这期间每隔一会儿问一次，就绪就重扫。 */
+function pollPort(times) {
+  const left = times === undefined ? 40 : times;
+  if (left <= 0) return;
+  setTimeout(async () => {
+    try {
+      const st = await api().port_probe();
+      if (st && st.state === "gsv") { await loadLink(); return; }
+    } catch (e) {
+      // 后端还没应答就再等下一轮，这里不该因为一次失败就放弃
+    }
+    pollPort(left - 1);
+  }, 1500);
+}
+
+async function linkAct(fn, label, kind) {
+  if (LINK.busy) return;
+  if (!LINK.sel) { toastLike(t("先选一个角色"), false); return; }
+  LINK.busy = true;
+  $("lcState").textContent = label + "…";
+  try {
+    const r = await fn(LINK.sel);
+    let msg = r.msg || (r.ok ? t("完成") : t("失败"));
+    // 「写进配置文件」和「真的能响」是两件事，别让前者冒充后者
+    if (r.ok && kind === "bind") {
+      msg += "，" + t("这只是写好了配置，点「测试出声」才算确认能响");
+    }
+    $("lcState").textContent = msg;
+    toastLike(msg, !!r.ok);
+    await loadLink();
+  } catch (e) {
+    $("lcState").textContent = t("出错：{e}", { e: e });
+    toastLike(t("出错：{e}", { e: e }), false);
+  } finally {
+    LINK.busy = false;
+  }
+}
+
+function initLink() {
+  for (const b of $("tabs").children) b.onclick = () => showPage(b.dataset.page);
+  $("btnLcScan").onclick = () => { LINK.roles = []; loadLink(); };
+  $("btnLcPick").onclick = async () => {
+    const r = await api().pick_link_dir();
+    if (r.ok && r.path) { $("lcDir").value = r.path; LINK.roles = []; loadLink(); }
+  };
+  $("btnLcBind").onclick = () => linkAct((f) => api().lingchat_bind(f), t("正在接入"), "bind");
+  $("btnLcTest").onclick = () => linkAct((f) => api().lingchat_test(f), t("正在合成测试"));
+  $("btnLcStart").onclick = async () => {
+    const r = await startServiceFlow();
+    if (r && !r.ok) return;
+    if (r && r.reused) { await loadLink(); return; }
+    pollPort();
+  };
+  $("btnLcUnbind").onclick = () => {
+    const r = LINK.roles.find((x) => x.folder === LINK.sel);
+    if (!r) { toastLike(t("先选一个角色"), false); return; }
+    modal(t("断开接入"),
+      t("把 {name} 的 settings.yml 恢复成接入之前的样子，之后它在 LingChat 里重新走原来的语音。",
+        { name: esc(r.title) }),
+      t("断开"), () => linkAct((f) => api().lingchat_unbind(f), t("正在断开")),
+      t("算了"));
+  };
+}
+
 async function init() {
   await bindUI();
   let st = null;
@@ -1052,6 +1317,7 @@ try {
 }
 
 window.addEventListener("pywebviewready", () => {
+  try { initLink(); } catch (e) { console.error("[link]", e); }
   init();
   startPolling();
 });
