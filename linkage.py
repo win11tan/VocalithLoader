@@ -79,6 +79,20 @@ def _read_lines(path):
         return f.read().splitlines()
 
 
+def _remove_quiet(p):
+    """删临时文件这类清理动作，失败了不该盖掉真正的错误。"""
+    try:
+        os.remove(p)
+    except Exception:
+        pass
+
+
+def _same_bytes(a, b):
+    """两份文件内容是否一模一样。回滚、恢复之后都要靠它确认，不能靠 copy 没报错。"""
+    with open(a, "rb") as fa, open(b, "rb") as fb:
+        return fa.read() == fb.read()
+
+
 def read_role(root, folder):
     p = os.path.join(chars_dir(root), folder, "settings.yml")
     if not os.path.isfile(p):
@@ -160,7 +174,13 @@ def bind(root, folder, gpt, sovits, wav, text):
     if not os.path.isfile(path):
         return {"ok": False, "msg": "找不到这个角色的配置：%s" % path}
 
-    lines = _read_lines(path)
+    # 读、备份、写，每一步都可能因为权限、只读、被占而失败。
+    # 任何一步失败都必须说清楚「原文件现在是什么状态」，不能让用户猜
+    try:
+        lines = _read_lines(path)
+    except Exception as e:
+        return {"ok": False, "msg": "读不了这个配置，没有改动任何东西：%s" % e}
+
     stamp = time.strftime("%Y%m%d_%H%M%S")
     backup = path + ".bak_link_" + stamp
     # 一秒内接两次会撞名，撞了就覆盖掉前一个备份，回退时少一档
@@ -168,7 +188,10 @@ def bind(root, folder, gpt, sovits, wav, text):
     while os.path.exists(backup):
         backup = path + ".bak_link_%s_%d" % (stamp, n)
         n += 1
-    shutil.copy2(path, backup)
+    try:
+        shutil.copy2(path, backup)
+    except Exception as e:
+        return {"ok": False, "msg": "备份不出去，为了不弄坏你的配置，这次什么都没写：%s" % e}
 
     if not _set_line(lines, r"^tts_type:", "tts_type: gsv"):
         lines.append("tts_type: gsv")
@@ -199,11 +222,18 @@ def bind(root, folder, gpt, sovits, wav, text):
                 lines.append("  gsv_%s: %s" % (key, _yaml_str(val)))
 
     tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        f.write("\n".join(lines).rstrip("\n") + "\n")
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(lines).rstrip("\n") + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except Exception as e:
+        # os.replace 失败时原文件根本没动（它是原子的），所以这里可以说这句话
+        _remove_quiet(tmp)
+        return {"ok": False,
+                "msg": "写不进去：%s。原配置没动，备份在 %s"
+                       % (e, os.path.basename(backup))}
 
     # 落盘以后回读一遍：行替换是照着格式猜的，猜错时文件改了、值没改，
     # 不核对就会一路「已接入」到客户端里才发现声音没变
@@ -214,14 +244,35 @@ def bind(root, folder, gpt, sovits, wav, text):
            or (got.get("wav") or "") != wav
            or (got.get("text") or "").strip() != text.strip())
     if bad:
-        try:
-            shutil.copy2(backup, path)
-        except Exception:
-            pass
-        return {"ok": False, "msg": "写进去了但读回来对不上，已还原成接入前的样子"}
+        return _rollback(path, backup, root, folder)
 
     _trim_backups(os.path.dirname(path))
     return {"ok": True, "msg": "已接入 %s" % folder, "backup": backup}
+
+
+def _rollback(path, backup, root, folder):
+    """写进去的东西对不上，退回备份。
+
+    回滚本身也可能失败（磁盘满、文件被占用、权限）。以前这里吞掉异常照样
+    回一句「已还原成接入前的样子」——那是替一个可能还坏着的文件打包票。
+    现在只有比对内容一致才敢说还原成功，否则如实告诉用户备份在哪。
+    """
+    try:
+        shutil.copy2(backup, path)
+    except Exception as e:
+        return {"ok": False,
+                "msg": "写进去的内容和要写的不一致，回滚也失败了（%s）。"
+                       "原配置备份在 %s，把它复制回 settings.yml 就能恢复"
+                       % (e, os.path.basename(backup))}
+    try:
+        same = _same_bytes(backup, path)
+    except Exception:
+        same = False
+    if not same:
+        return {"ok": False,
+                "msg": "写进去的内容和要写的不一致，回滚后文件仍对不上。"
+                       "备份在 %s，用它手动覆盖 settings.yml" % os.path.basename(backup)}
+    return {"ok": False, "msg": "写进去的内容和要写的不一致，已还原成接入前的样子"}
 
 
 def _trim_backups(d, keep=5):
@@ -236,12 +287,10 @@ def _trim_backups(d, keep=5):
         return
     if len(items) <= keep:
         return
-    # items[0] 不动，其余只留最新 keep-1 份
-    for f in items[1:-(keep - 1) if keep > 1 else items]:
-        try:
-            os.remove(os.path.join(d, f))
-        except Exception:
-            pass
+    # items[0] 不动，其余只留最新 keep-1 份；keep=1 时除了第一份全删
+    drop = items[1:len(items) - (keep - 1)] if keep > 1 else items[1:]
+    for f in drop:
+        _remove_quiet(os.path.join(d, f))
 
 
 def unbind(root, folder):
@@ -256,21 +305,46 @@ def unbind(root, folder):
     if not os.path.isfile(path):
         return {"ok": False, "msg": "找不到这个角色的配置"}
 
-    backups = sorted(f for f in os.listdir(d)
-                     if f.startswith("settings.yml.bak_link_"))
+    try:
+        names = os.listdir(d)
+    except Exception as e:
+        return {"ok": False, "msg": "读不了这个角色目录：%s" % e}
+    backups = sorted(f for f in names if f.startswith("settings.yml.bak_link_"))
     if backups:
-        shutil.copy2(os.path.join(d, backups[0]), path)
+        src = os.path.join(d, backups[0])
+        try:
+            shutil.copy2(src, path)
+        except Exception as e:
+            return {"ok": False,
+                    "msg": "还原失败（%s）。备份还在 %s，把它复制回 settings.yml 就能恢复"
+                           % (e, backups[0])}
+        # copy2 没报错不等于内容对：备份本身可能是半截的
+        try:
+            same = _same_bytes(src, path)
+        except Exception:
+            same = False
+        if not same:
+            return {"ok": False,
+                    "msg": "还原后文件和备份对不上。备份在 %s，用它手动覆盖 settings.yml"
+                           % backups[0]}
         return {"ok": True, "msg": "已还原成接入最初的样子（%s）" % backups[0]}
 
-    lines = _read_lines(path)
+    try:
+        lines = _read_lines(path)
+    except Exception as e:
+        return {"ok": False, "msg": "读不了这个配置，没有改动任何东西：%s" % e}
     for key in GSV_FIELDS:
         _set_line(lines, r"^\s+gsv_%s:" % key, "  gsv_%s: ''" % key)
     tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        f.write("\n".join(lines).rstrip("\n") + "\n")
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(lines).rstrip("\n") + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except Exception as e:
+        _remove_quiet(tmp)
+        return {"ok": False, "msg": "清空字段失败：%s。原配置没动" % e}
     # 同样回读：字段不存在时行替换一处也命中不了，照着报成功等于骗人
     got = read_role(root, folder)
     if got and got["bound"]:

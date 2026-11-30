@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 import requests
 
@@ -401,6 +402,35 @@ class PortProbeTest(EngineTestBase):
         st = e.port_state()
         self.assertEqual(st["state"], "free")
         self.assertIsNone(st["owner"])
+
+
+class LinkTestRestoreTest(EngineTestBase):
+    """测完要把服务端的权重切回自己的配置。
+
+    切不回去不能装没事：用户下一次点合成，听到的是别的角色的声音，
+    而他会以为是模型坏了。
+    """
+
+    def _run(self, restore_ok):
+        e = self.make()
+        e.link_root = r"X:\LingChat"
+        info = {"folder": "风雪", "title": "风雪", "tts_type": "gsv", "bound": True,
+                "gpt": "g.ckpt", "sovits": "s.pth", "wav": "r.wav", "text": "t"}
+        with mock.patch.object(engine_mod.linkage, "read_role", return_value=info),                 mock.patch.object(e, "port_state", return_value={"state": "gsv", "owner": {}}),                 mock.patch.object(e, "_restore_own_weights", return_value=restore_ok),                 mock.patch.object(engine_mod, "requests") as rq:
+            rq.get.return_value.ok = True
+            rq.post.return_value.status_code = 200
+            rq.post.return_value.content = b"RIFF" + bytes(64)
+            return e.lingchat_test("风雪")
+
+    def test_says_so_when_own_weights_not_restored(self):
+        r = self._run(False)
+        self.assertTrue(r["ok"], "这次测试本身是成功的")
+        self.assertIn("没能切回", r["msg"], "没切回去就得说出来")
+
+    def test_clean_message_when_restored(self):
+        r = self._run(True)
+        self.assertTrue(r["ok"])
+        self.assertNotIn("没能切回", r["msg"])
 
 
 class _FakeResp:

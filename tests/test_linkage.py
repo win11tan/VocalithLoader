@@ -9,6 +9,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import linkage  # noqa: E402
@@ -182,6 +183,83 @@ class ReadRoleTest(Base):
         names = [r["folder"] for r in linkage.roles(self.root)]
         self.assertIn("好的", names)
         self.assertNotIn("坏的", names)
+
+
+class FailurePathTest(Base):
+    """失败路径。
+
+    这类分支最危险的不是报错，是报错的同时还说了一句假话——
+    「已还原成接入前的样子」而文件其实还坏着，用户会放心地走开。
+    """
+
+    def test_refuses_to_write_when_backup_fails(self):
+        p = self.role("风雪", FULL)
+        before = self.read(p)
+        with mock.patch.object(linkage.shutil, "copy2", side_effect=OSError("disk full")):
+            r = self.bind()
+        self.assertFalse(r["ok"])
+        self.assertIn("什么都没写", r["msg"])
+        self.assertEqual(self.read(p), before, "备份都没成，文件一个字都不能动")
+
+    def test_replace_failure_leaves_file_untouched(self):
+        p = self.role("风雪", FULL)
+        before = self.read(p)
+        with mock.patch.object(linkage.os, "replace", side_effect=OSError("in use")):
+            r = self.bind()
+        self.assertFalse(r["ok"])
+        self.assertIn("原配置没动", r["msg"])
+        self.assertEqual(self.read(p), before)
+        self.assertFalse(os.path.exists(p + ".tmp"), "临时文件要清掉")
+
+    def test_rollback_failure_is_not_reported_as_restored(self):
+        self.role("风雪", FULL)
+        real_copy2 = shutil.copy2
+        state = {"n": 0}
+
+        def flaky(src, dst, *a, **kw):
+            state["n"] += 1
+            if state["n"] >= 2:          # 第一次写备份，第二次是回滚
+                raise OSError("disk full")
+            return real_copy2(src, dst, *a, **kw)
+
+        nothing = {"folder": "风雪", "title": "风雪", "tts_type": "gsv",
+                   "bound": False, "gpt": "", "sovits": "", "wav": "", "text": ""}
+        with mock.patch.object(linkage, "read_role", lambda root, folder: nothing):
+            with mock.patch.object(linkage.shutil, "copy2", side_effect=flaky):
+                r = linkage.bind(self.root, "风雪", self.gpt, self.sovits, self.wav, "テスト")
+
+        self.assertFalse(r["ok"])
+        self.assertNotIn("已还原成接入前的样子", r["msg"],
+                         "回滚没成功就绝不能说已经还原")
+        self.assertIn("回滚也失败", r["msg"])
+        self.assertIn("bak_link", r["msg"], "得告诉用户备份在哪")
+
+    def test_unbind_reports_when_restore_fails(self):
+        self.role("风雪", FULL)
+        self.assertTrue(self.bind()["ok"])
+        with mock.patch.object(linkage.shutil, "copy2", side_effect=OSError("in use")):
+            r = linkage.unbind(self.root, "风雪")
+        self.assertFalse(r["ok"])
+        self.assertIn("备份还在", r["msg"])
+        self.assertIn("bak_link", r["msg"])
+
+    def test_bind_refuses_unreadable_config(self):
+        d = os.path.join(self.chars, "风雪")
+        os.makedirs(d)
+        with open(os.path.join(d, "settings.yml"), "wb") as f:
+            f.write(("title: 风雪" + chr(10) + "tts_type: gsv").encode("gbk"))
+        r = self.bind()
+        self.assertFalse(r["ok"])
+        self.assertIn("读不了", r["msg"])
+
+    def test_unind_without_backup_reports_unreadable(self):
+        d = os.path.join(self.chars, "风雪")
+        os.makedirs(d)
+        with open(os.path.join(d, "settings.yml"), "wb") as f:
+            f.write(bytes([0xFF, 0xFE]) + b" bad")
+        r = linkage.unbind(self.root, "风雪")
+        self.assertFalse(r["ok"])
+        self.assertIn("读不了", r["msg"])
 
 
 if __name__ == "__main__":

@@ -1178,41 +1178,58 @@ class Engine:
         if st["state"] == "free":
             return {"ok": False, "msg": "9880 上还没有服务，先启动一个再测"}
 
+        ok, size, msg = False, 0, ""
         try:
             self._need_requests()
+            bad = ""
             for ep, key in (("/set_gpt_weights", "gpt"), ("/set_sovits_weights", "sovits")):
                 r = requests.get(self.api_base() + ep,
                                  params={"weights_path": info[key]}, timeout=180)
                 if not r.ok:
-                    return {"ok": False, "msg": "%s 返回 %d" % (ep, r.status_code)}
-            payload = {
-                "text": "こんにちは、テストです。", "text_lang": "ja",
-                "ref_audio_path": info["wav"], "prompt_text": info["text"],
-                "prompt_lang": "ja", "top_k": 15, "top_p": 1.0, "temperature": 1.0,
-                "text_split_method": "cut0", "repetition_penalty": 1.35,
-                "seed": 42, "media_type": "wav", "streaming_mode": False,
-            }
-            r = requests.post(self.api_base() + "/tts", json=payload, timeout=300)
-            ok = r.status_code == 200 and r.content[:4] == b"RIFF"
-            self.log("%s：%s" % ("接入测试通过" if ok else "接入测试失败",
-                                ("产出 %d KB" % (len(r.content) // 1024)) if ok
-                                else "服务端返回 %d" % r.status_code))
-            return {"ok": ok, "bytes": len(r.content),
-                    "msg": "能出声，%.0f KB" % (len(r.content) / 1024.0) if ok
-                           else "服务端返回 %d" % r.status_code}
+                    bad = "%s 返回 %d" % (ep, r.status_code)
+                    break
+            if bad:
+                msg = bad
+            else:
+                payload = {
+                    "text": "こんにちは、テストです。", "text_lang": "ja",
+                    "ref_audio_path": info["wav"], "prompt_text": info["text"],
+                    "prompt_lang": "ja", "top_k": 15, "top_p": 1.0, "temperature": 1.0,
+                    "text_split_method": "cut0", "repetition_penalty": 1.35,
+                    "seed": 42, "media_type": "wav", "streaming_mode": False,
+                }
+                r = requests.post(self.api_base() + "/tts", json=payload, timeout=300)
+                ok = r.status_code == 200 and r.content[:4] == b"RIFF"
+                size = len(r.content)
+                msg = ("能出声，%.0f KB" % (size / 1024.0)) if ok \
+                    else ("服务端返回 %d" % r.status_code)
+                self.log("%s：%s" % ("接入测试通过" if ok else "接入测试失败", msg))
         except Exception as e:
-            return {"ok": False, "msg": core.friendly_error(e)}
+            ok, msg = False, core.friendly_error(e)
         finally:
-            # 测完把这边自己的模型切回去，否则下一次点合成音色就变了
-            try:
-                if self.cfg.get("gpt_path"):
-                    requests.get(self.api_base() + "/set_gpt_weights",
-                                 params={"weights_path": self.cfg["gpt_path"]}, timeout=180)
-                if self.cfg.get("sovits_path"):
-                    requests.get(self.api_base() + "/set_sovits_weights",
-                                 params={"weights_path": self.cfg["sovits_path"]}, timeout=180)
-            except Exception:
-                pass
+            # 测完把这边自己的模型切回去，否则下一次点合成音色就变了。
+            # 切不回去必须说出来：静默失败的话，用户下次合成听到的是别的角色的声音，
+            # 而他只会以为模型坏了——这正是「失败还照报成功」那一类
+            if not self._restore_own_weights():
+                msg += "；但没能切回你自己的模型，下次合成前先点一下「应用模型」"
+                self.log("提醒：测试完没能切回自己的模型，下次合成前先点「应用模型」")
+        return {"ok": ok, "bytes": size, "msg": msg}
+
+    def _restore_own_weights(self):
+        """把服务端的权重切回本程序当前的配置。返回 False 表示没切回来。"""
+        try:
+            for ep, key in (("/set_gpt_weights", "gpt_path"),
+                            ("/set_sovits_weights", "sovits_path")):
+                path = self.cfg.get(key)
+                if not path:
+                    continue
+                r = requests.get(self.api_base() + ep,
+                                 params={"weights_path": path}, timeout=180)
+                if not r.ok:
+                    return False
+            return True
+        except Exception:
+            return False
 
     def self_check(self):
         """返回 [名称, 是否正常, 说明, 是否必需]。
