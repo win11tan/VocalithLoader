@@ -2,16 +2,15 @@
 
 Desktop GUI for zero-shot voice synthesis with GPT-SoVITS.
 
-VocalithLoader wraps the GPT-SoVITS inference pipeline in a desktop window: pick a
-model and a reference clip on the left, write the lines on the right, and the history
-and logs sit underneath. The inference itself still runs inside GPT-SoVITS — this is
-only the layer that makes it comfortable to use.
+I put a window around GPT-SoVITS: pick a model and a reference clip on the left, write
+the lines on the right, history and logs underneath. The inference itself still runs
+inside GPT-SoVITS — this is only the layer that makes it comfortable to use.
 
-Windows desktop app. Python + pywebview, the UI is plain local HTML, and nothing in
-the program talks to the network. Copy the folder to another machine and it still works.
+Windows only. Python + pywebview, the interface is plain local HTML, and nothing in it
+talks to the network. Copy the folder to another machine and it still works.
 
 > **What this repository does not contain:** no model weights, no voice data, no
-> training set. VocalithLoader is only the interface. You need a GPT-SoVITS
+> training set. It is only the interface. You need a GPT-SoVITS
 > installation plus weights — three characters are published separately, see
 > [Voice models](#voice-models).
 
@@ -43,9 +42,9 @@ repository — see [Voice models](#voice-models) below, and
 
 ## Voice models
 
-The interface alone cannot produce sound. Three GPT-SoVITS v2Pro characters are
-published separately on ModelScope (魔搭): the weights are large, they carry their own
-terms, and keeping them out of this repo keeps a clone small.
+A window alone makes no sound. I trained three GPT-SoVITS v2Pro characters and put the
+weights on ModelScope (魔搭) separately: 290 MB each, they carry their own terms, and a
+clone should not have to pull that down.
 
 | Character | GPT weights | SoVITS weights | Size | Page |
 | --- | --- | --- | --- | --- |
@@ -114,8 +113,8 @@ restarting the service.
 
 ## Linking to a chat client
 
-The **Link** tab attaches a character in another program to the voice you tuned here,
-so that program speaks with your model.
+The second page does this: it attaches a character in another program to the voice you
+tuned here, so that program speaks with your model.
 
 LingChat is supported today. It writes the voice type plus four fields into the
 character's own `settings.yml`:
@@ -128,8 +127,9 @@ gsv_voice_filename    the reference clip
 gsv_voice_text        the reference text
 ```
 
-The four fields go in together or none do. A half-written config does not raise an error —
-it just produces a voice that is not the one you picked.
+I write all four together or none at all, then read the file back and compare. A
+half-written config raises no error anywhere — it just speaks in the wrong voice, which
+is the hardest kind of failure to trace back.
 
 Pick a character, press **Link**, then press **Test sound**.
 Link only writes the config; Test sound is what proves the service can speak with it.
@@ -169,8 +169,8 @@ to switch to.
 
 ## About the progress bar
 
-Progress is counted from the output of a service the app started itself, so it's only
-accurate for instances the app owns.
+I count progress from the output of the service this app started itself, so it is only
+accurate for an instance the app owns.
 
 If the port is already occupied by a GPT-SoVITS service started elsewhere, clicking
 **Start service** asks whether to take over and restart, or to share the existing one.
@@ -219,9 +219,29 @@ result, so the window is usable again immediately. Batch replace stops between l
 and keeps whatever was already written.
 
 **The port is still held after closing**
-The app shuts down any service it started on exit, and the log says what actually
-happened: it only writes "service stopped" once the port is really free. If it reports
-the port as still in use, it also gives you the pid — end that process in Task Manager.
+The app shuts down whatever it started on exit, and the log only says "service stopped"
+once the port is really free. If it reports the port as still in use it also gives you
+the pid — end that process in Task Manager.
+
+**Linked it, but LingChat still speaks with the old voice**
+Switch to another character in LingChat and back; it re-reads the config on a character
+switch. If that does not do it, press **Test sound** on the Link page — that one writes,
+loads and synthesises in a single go, so a failure shows up there instead of halfway
+through a conversation.
+
+## Known limits
+
+Two things I know about and have not solved, so you can plan around them.
+
+**LingChat can write the same file while I write it.** It re-reads `settings.yml` while
+running. If you change the TTS settings inside LingChat at the same moment you press
+**Link**, one write wins and the other is lost. Each write is atomic, so the file is
+never left half-broken — but the last writer wins. Do not edit the same character from
+both sides at once.
+
+**LingChat is only looked for on C: through G:.** Running process first, then those five
+drives. If yours lives elsewhere, pick the folder with **Browse**; that is one click,
+which is why I did not write a full-disk search that would look like a hang.
 
 ## Moving to another machine
 
@@ -240,15 +260,15 @@ icon at `app.ico` in the project root — replace that file to change the icon.
 
 ## Architecture
 
-Three layers, kept separate: `app.py` only touches the window and messaging, `engine.py`
+I keep three layers apart: `app.py` only touches the window and messaging, `engine.py`
 only touches business logic and subprocesses, `core.py` only touches config and disk.
 
-The frontend doesn't call Python business functions directly. Events go into a queue
-that the frontend polls every 120 ms. The reason: WebView2's controller is a COM object
-that can only be touched on the UI thread — calling it from an engine thread throws an
+The frontend never calls a Python business function directly — events go into a queue it
+polls every 120 ms. I did it that way because WebView2's controller is a COM object that
+can only be touched on the UI thread: calling it from an engine thread throws an
 `InvalidCastException` which gets swallowed, and the symptom is that logs and monitors
-simply stop refreshing. Polling removes the cross-thread problem at the root, at the
-cost of up to 120 ms of latency.
+simply stop refreshing. Polling removes the cross-thread problem at the root, and costs
+up to 120 ms of latency.
 
 Most features only need `engine.py` and `ui/app.js`. `app.py` rarely changes.
 
